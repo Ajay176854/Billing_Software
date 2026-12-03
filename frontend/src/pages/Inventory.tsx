@@ -123,7 +123,7 @@ export default function Inventory() {
             <thead className="border-b border-border bg-bg-secondary/50">
               <tr className="text-text-muted">
                 <th className="px-4 py-3 text-left font-medium">Product</th>
-                <th className="px-4 py-3 text-left font-medium">Barcode</th>
+                <th className="px-4 py-3 text-left font-medium">SKU / Barcode</th>
                 <th className="px-4 py-3 text-left font-medium">Category</th>
                 <th className="px-4 py-3 text-right font-medium">Stock</th>
                 <th className="px-4 py-3 text-center font-medium">Expiry</th>
@@ -156,7 +156,12 @@ export default function Inventory() {
                         {p.expiry_date && <span className="text-xs" title={`Expiry: ${p.expiry_date}`}>⏰</span>}
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-text-muted font-mono text-xs">{p.barcode || '-'}</td>
+                    <td className="px-4 py-3 text-text-muted font-mono text-xs">
+                      <div className="font-semibold text-text-secondary">{p.sku || p.barcode || '-'}</div>
+                      {p.sku && p.barcode && p.sku !== p.barcode && (
+                        <div className="text-[10px] text-text-muted/80 mt-0.5">BC: {p.barcode}</div>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-text-muted">{p.category_name || '-'}</td>
                     <td className={`px-4 py-3 text-right font-bold ${p.stock_qty === 0 ? 'text-danger' : p.stock_qty <= p.reorder_level ? 'text-warning' : 'text-success'}`}>{p.stock_qty}</td>
                     <td className="px-4 py-3 text-center">{expBadge || <span className="text-text-muted text-xs">-</span>}</td>

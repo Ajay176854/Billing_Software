@@ -12,8 +12,6 @@ import urllib.request
 from urllib.error import URLError, HTTPError
 
 import base64
-import tkinter as tk
-from tkinter import filedialog
 from app.main import app
 
 class DesktopApi:
@@ -28,21 +26,29 @@ class DesktopApi:
     def save_excel(self, base64_data, filename):
         is_csv = filename.lower().endswith(".csv")
         ext = ".csv" if is_csv else ".xlsx"
-        ftypes = [("CSV files", "*.csv"), ("All files", "*.*")] if is_csv else [("Excel files", "*.xlsx"), ("All files", "*.*")]
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes('-topmost', True)
-        filepath = filedialog.asksaveasfilename(
-            defaultextension=ext,
-            initialfile=filename,
-            filetypes=ftypes,
-            title="Save Report"
+        ftypes = ("CSV files (*.csv)", "All files (*.*)") if is_csv else ("Excel files (*.xlsx)", "All files (*.*)")
+
+        if not webview.windows:
+            return False
+
+        result = webview.windows[0].create_file_dialog(
+            webview.SAVE_DIALOG,
+            save_filename=filename,
+            file_types=ftypes,
         )
-        if filepath:
-            with open(filepath, "wb") as f:
-                f.write(base64.b64decode(base64_data))
-            return True
-        return False
+        if not result:
+            return False
+
+        filepath = result[0] if isinstance(result, (list, tuple)) else str(result)
+        if not filepath:
+            return False
+
+        if not filepath.lower().endswith(ext):
+            filepath += ext
+
+        with open(filepath, "wb") as f:
+            f.write(base64.b64decode(base64_data))
+        return True
 
 
 server_error_info = []

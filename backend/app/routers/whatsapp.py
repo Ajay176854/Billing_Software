@@ -80,7 +80,7 @@ def send_test_whatsapp(req: SendTestRequest, current_user=Depends(get_current_us
     """Send a test message to verify autonomous delivery."""
     now_str = datetime.now().strftime("%d/%m/%Y, %I:%M %p")
     test_msg = (
-        "💎 *MOIRA LUXE BILLING SYSTEM* 💎\n"
+        "✨ *MOIRA LUXE BILLING SYSTEM* ✨\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "✅ *WhatsApp Connection Test Successful!*\n\n"
         "Your billing software is now autonomously connected to WhatsApp.\n"

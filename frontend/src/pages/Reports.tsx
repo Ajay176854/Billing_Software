@@ -3,7 +3,7 @@ import toast from 'react-hot-toast';
 import api from '../api/client';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { BarChart3, X, Phone, MapPin, Mail, ShoppingBag, ChevronRight, FileSpreadsheet, Search } from 'lucide-react';
+import { BarChart3, X, Phone, MapPin, Mail, ShoppingBag, ChevronRight, FileSpreadsheet, Search, ChevronDown, Calendar } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import Pagination from '../components/Pagination';
 import { formatDateTime } from '../utils/date';
@@ -22,6 +22,42 @@ export default function Reports() {
   const [loading, setLoading] = useState(true);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [showWorkbookMenu, setShowWorkbookMenu] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  const getLocalDateStr = (d: Date = new Date()) => {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const applyPreset = (preset: 'today' | 'month' | '30days' | 'all') => {
+    const now = new Date();
+    const todayStr = getLocalDateStr(now);
+    if (preset === 'today') {
+      setStartDate(todayStr);
+      setEndDate(todayStr);
+    } else if (preset === 'month') {
+      const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+      setStartDate(monthStart);
+      setEndDate(todayStr);
+    } else if (preset === '30days') {
+      const past = new Date(now);
+      past.setDate(past.getDate() - 29);
+      setStartDate(getLocalDateStr(past));
+      setEndDate(todayStr);
+    } else {
+      setStartDate('');
+      setEndDate('');
+    }
+  };
+
+  const todayStr = getLocalDateStr();
+  const monthStartStr = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`;
+  const isTodayActive = startDate === todayStr && endDate === todayStr;
+  const isMonthActive = startDate === monthStartStr && endDate === todayStr;
+  const isAllActive = !startDate && !endDate;
 
   const [currentPageSales, setCurrentPageSales] = useState(1);
   const [currentPageProducts, setCurrentPageProducts] = useState(1);
@@ -115,8 +151,45 @@ export default function Reports() {
     fetchData();
   }, [startDate, endDate, monitoringPeriod, monitoringGroup]);
 
-  const exportToExcel = async () => {
+  const exportToExcel = async (mode: 'current' | 'today' | 'month' = 'current') => {
+    setShowWorkbookMenu(false);
+    setExporting(true);
     try {
+      let expItemized = itemizedData;
+      let expSales = salesData;
+      let expProducts = productData;
+      let expCustomers = customerTrafficData;
+      let expMonitoring = monitoringData;
+      let expInventory = inventoryData;
+      let filenamePrefix = 'Business_Report';
+
+      if (mode === 'today' || mode === 'month') {
+        const now = new Date();
+        const tStr = getLocalDateStr(now);
+        const sStr = mode === 'today' ? tStr : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+        const params = {
+          start_date: `${sStr}T00:00:00`,
+          end_date: `${tStr}T23:59:59`,
+        };
+        const [salesRes, productRes, itemizedRes, customerRes, monitoringRes, inventoryRes] = await Promise.all([
+          api.get('/reports/sales-by-date', { params }),
+          api.get('/reports/product-sales', { params }),
+          api.get('/reports/itemized-sales', { params }),
+          api.get('/reports/customer-traffic', { params }),
+          api.get('/reports/monitoring', { params: { ...params, period: monitoringPeriod, group_by: monitoringGroup } }),
+          api.get('/reports/product-inventory', { params }),
+        ]);
+        expSales = salesRes.data;
+        expProducts = productRes.data;
+        expItemized = itemizedRes.data;
+        expCustomers = customerRes.data;
+        expMonitoring = monitoringRes.data;
+        expInventory = inventoryRes.data;
+        filenamePrefix = mode === 'today' ? `Today_Sales_Report_${tStr}` : `Monthly_Sales_Report_${tStr.slice(0, 7)}`;
+      } else {
+        filenamePrefix = startDate && endDate ? `Business_Report_${startDate}_to_${endDate}` : `Business_Report_${getLocalDateStr()}`;
+      }
+
       const workbook = new ExcelJS.Workbook();
 
       // --- Sheet 1: Detailed Itemized Sales ---
@@ -133,7 +206,7 @@ export default function Reports() {
         { header: 'Profit', key: 'profit', width: 15, style: { numFmt: '₹#,##0.00' } },
       ];
 
-      const rowsItemized = itemizedData.map(d => [
+      const rowsItemized = expItemized.map((d: any) => [
         d.date, d.invoice_no, d.product_name || '-', d.barcode || '-', d.quantity, d.price, d.tax, d.total, d.profit
       ]);
 
@@ -171,7 +244,7 @@ export default function Reports() {
         { header: 'Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
       ];
 
-      const rowsSales = salesData.map(d => [d.date, d.total_bills, d.total_sales, d.total_discount, d.total_tax, d.total_profit]);
+      const rowsSales = expSales.map((d: any) => [d.date, d.total_bills, d.total_sales, d.total_discount, d.total_tax, d.total_profit]);
 
       if (rowsSales.length > 0) {
         wsSales.addTable({
@@ -204,7 +277,7 @@ export default function Reports() {
         { header: 'Total Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
       ];
 
-      const rowsProd = productData.map((p, i) => [i + 1, p.product_name || '-', p.barcode || '-', p.total_qty_sold, p.total_revenue, p.total_profit]);
+      const rowsProd = expProducts.map((p: any, i: number) => [i + 1, p.product_name || '-', p.barcode || '-', p.total_qty_sold, p.total_revenue, p.total_profit]);
 
       if (rowsProd.length > 0) {
         wsProd.addTable({
@@ -237,7 +310,7 @@ export default function Reports() {
         { header: 'Last Visit', key: 'last_visit', width: 25 },
       ];
 
-      const rowsCustomer = customerTrafficData.map((c, i) => [
+      const rowsCustomer = expCustomers.map((c: any, i: number) => [
         i + 1, c.customer_name || 'Unknown', c.customer_phone, c.total_visits, c.total_spent,
         c.last_visit ? formatDateTime(c.last_visit) : '-'
       ]);
@@ -262,7 +335,7 @@ export default function Reports() {
       }
 
       // --- Sheet 5: Monitoring Data ---
-      if (monitoringData && monitoringData.length > 0) {
+      if (expMonitoring && expMonitoring.length > 0) {
         const wsMonitoring = workbook.addWorksheet('Monitoring Data');
         if (monitoringGroup === 'overall') {
           wsMonitoring.columns = [
@@ -272,7 +345,7 @@ export default function Reports() {
             { header: 'Total Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
           ];
 
-          const rowsMonitoring = monitoringData.map(d => [d.date, d.total_bills, d.total_sales, d.total_profit]);
+          const rowsMonitoring = expMonitoring.map((d: any) => [d.date, d.total_bills, d.total_sales, d.total_profit]);
 
           wsMonitoring.addTable({
             name: 'MonitoringOverallTable',
@@ -297,7 +370,7 @@ export default function Reports() {
             { header: 'Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
           ];
 
-          const rowsMonitoring = monitoringData.map(d => [d.date, d.product_name, d.qty_sold, d.revenue, d.profit]);
+          const rowsMonitoring = expMonitoring.map((d: any) => [d.date, d.product_name, d.qty_sold, d.revenue, d.profit]);
 
           wsMonitoring.addTable({
             name: 'MonitoringProductTable',
@@ -338,7 +411,7 @@ export default function Reports() {
         { header: 'Status', key: 'status', width: 12 },
       ];
 
-      const rowsInventory = inventoryData.map(d => [
+      const rowsInventory = expInventory.map((d: any) => [
         d.product_name,
         d.barcode || '-',
         d.sku || '-',
@@ -386,7 +459,7 @@ export default function Reports() {
       }
 
       const buffer = await workbook.xlsx.writeBuffer();
-      const filename = `Business_Report_${new Date().toISOString().split('T')[0]}.xlsx`;
+      const filename = `${filenamePrefix}.xlsx`;
 
       // @ts-ignore
       if (window.pywebview && window.pywebview.api && window.pywebview.api.save_excel) {
@@ -411,6 +484,8 @@ export default function Reports() {
     } catch (err: any) {
       console.error(err);
       toast.error('Export failed: ' + (err.message || 'Unknown error'));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -540,7 +615,30 @@ export default function Reports() {
           <button onClick={() => setTab('customers')} className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${tab === 'customers' ? 'bg-accent text-white shadow' : 'text-text-muted hover:text-text-primary'}`}>Customer Traffic</button>
           <button onClick={() => setTab('monitoring')} className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${tab === 'monitoring' ? 'bg-accent text-white shadow' : 'text-text-muted hover:text-text-primary'}`}>Monitoring</button>
         </div>
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1 rounded-lg border border-border bg-bg-card p-1">
+            <button
+              type="button"
+              onClick={() => applyPreset('today')}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${isTodayActive ? 'bg-accent text-white shadow-sm' : 'text-text-muted hover:text-text-primary'}`}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset('month')}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${isMonthActive ? 'bg-accent text-white shadow-sm' : 'text-text-muted hover:text-text-primary'}`}
+            >
+              This Month
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset('all')}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${isAllActive ? 'bg-accent text-white shadow-sm' : 'text-text-muted hover:text-text-primary'}`}
+            >
+              All
+            </button>
+          </div>
           <div className="flex items-center gap-2">
             <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="rounded-lg border border-border bg-bg-input px-3 py-2 text-sm text-text-primary" />
             <span className="text-text-muted text-sm">to</span>
@@ -548,20 +646,66 @@ export default function Reports() {
           </div>
           <button
             onClick={exportToCSV}
-            disabled={loading}
+            disabled={loading || exporting}
             title="Export full product inventory report with professional green table styling (.xlsx)"
             className="flex items-center gap-2 rounded-lg border border-border bg-bg-card px-3.5 py-2 text-sm font-medium text-text-primary transition-all hover:border-emerald-500 hover:text-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <FileSpreadsheet className="h-4 w-4 text-emerald-500" /> Export Products
           </button>
-          <button
-            onClick={exportToExcel}
-            disabled={loading}
-            title="Export comprehensive multi-sheet Excel workbook (.xlsx)"
-            className="flex items-center gap-2 rounded-lg border border-border bg-accent text-white px-4 py-2 text-sm font-medium transition-all hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-          >
-            <FileSpreadsheet className="h-4 w-4" /> Full Workbook
-          </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowWorkbookMenu((prev) => !prev)}
+              disabled={loading || exporting}
+              title="Export Today's Sale, This Month's Sale, or Full Workbook (.xlsx)"
+              className="flex items-center gap-2 rounded-lg border border-border bg-accent text-white px-4 py-2 text-sm font-medium transition-all hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              {exporting ? 'Exporting...' : 'Full Workbook'}
+              <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+            </button>
+            {showWorkbookMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowWorkbookMenu(false)} />
+                <div className="absolute right-0 mt-2 w-56 rounded-xl border border-border bg-bg-card p-1.5 shadow-xl z-50">
+                  <button
+                    type="button"
+                    onClick={() => exportToExcel('today')}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-text-primary hover:bg-bg-hover transition-colors"
+                  >
+                    <Calendar className="h-4 w-4 text-emerald-500 shrink-0" />
+                    <div>
+                      <div>Today&apos;s Sale Workbook</div>
+                      <div className="text-[10px] font-normal text-text-muted">Only today&apos;s bills, items &amp; profit</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportToExcel('month')}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-text-primary hover:bg-bg-hover transition-colors"
+                  >
+                    <Calendar className="h-4 w-4 text-indigo-400 shrink-0" />
+                    <div>
+                      <div>This Month&apos;s Sale Workbook</div>
+                      <div className="text-[10px] font-normal text-text-muted">1st of month to today</div>
+                    </div>
+                  </button>
+                  <div className="my-1 border-t border-border/60" />
+                  <button
+                    type="button"
+                    onClick={() => exportToExcel('current')}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-text-primary hover:bg-bg-hover transition-colors"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-accent shrink-0" />
+                    <div>
+                      <div>{startDate || endDate ? 'Selected Range Workbook' : 'Full Workbook (All Time)'}</div>
+                      <div className="text-[10px] font-normal text-text-muted">Matches current date filter</div>
+                    </div>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

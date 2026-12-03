@@ -20,6 +20,17 @@ from app.services.report_service import (
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
+IST_OFFSET = timedelta(hours=5, minutes=30)
+
+
+def _parse_ist_to_utc(date_str: Optional[str]) -> Optional[datetime]:
+    if not date_str:
+        return None
+    dt = datetime.fromisoformat(date_str)
+    if dt.tzinfo is None:
+        return dt - IST_OFFSET
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
 
 @router.get("/dashboard")
 def dashboard(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
@@ -49,14 +60,14 @@ def sales_by_date(
         return cached
 
     if not start_date:
-        start = datetime.now(timezone.utc) - timedelta(days=30)
+        start = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30)
     else:
-        start = datetime.fromisoformat(start_date)
+        start = _parse_ist_to_utc(start_date)
 
     if not end_date:
-        end = datetime.now(timezone.utc)
+        end = datetime.now(timezone.utc).replace(tzinfo=None)
     else:
-        end = datetime.fromisoformat(end_date)
+        end = _parse_ist_to_utc(end_date)
 
     result = get_sales_by_date_range(db, start, end)
     cache.set(cache_key, result, ttl=120)  # 2 min cache
@@ -71,8 +82,8 @@ def product_sales(
     current_user=Depends(get_current_user),
 ):
     """Get product-wise sales report."""
-    start = datetime.fromisoformat(start_date) if start_date else None
-    end = datetime.fromisoformat(end_date) if end_date else None
+    start = _parse_ist_to_utc(start_date)
+    end = _parse_ist_to_utc(end_date)
     return get_product_sales_report(db, start, end)
 
 
@@ -84,8 +95,8 @@ def product_inventory(
     current_user=Depends(get_current_user),
 ):
     """Get full product inventory report with stock levels and period sales performance."""
-    start = datetime.fromisoformat(start_date) if start_date else None
-    end = datetime.fromisoformat(end_date) if end_date else None
+    start = _parse_ist_to_utc(start_date)
+    end = _parse_ist_to_utc(end_date)
     return get_product_inventory_report(db, start, end)
 
 
@@ -97,8 +108,8 @@ def itemized_sales(
     current_user=Depends(get_current_user),
 ):
     """Get detailed line-by-line itemized sales."""
-    start = datetime.fromisoformat(start_date) if start_date else None
-    end = datetime.fromisoformat(end_date) if end_date else None
+    start = _parse_ist_to_utc(start_date)
+    end = _parse_ist_to_utc(end_date)
     return get_itemized_sales_report(db, start, end)
 
 
@@ -110,8 +121,8 @@ def customer_traffic(
     current_user=Depends(get_current_user),
 ):
     """Get customer traffic report."""
-    start = datetime.fromisoformat(start_date) if start_date else None
-    end = datetime.fromisoformat(end_date) if end_date else None
+    start = _parse_ist_to_utc(start_date)
+    end = _parse_ist_to_utc(end_date)
     return get_customer_traffic_report(db, start, end)
 
 
@@ -125,8 +136,8 @@ def monitoring(
     current_user=Depends(get_current_user),
 ):
     """Get monitoring trends (daily/monthly, overall/product)."""
-    start = datetime.fromisoformat(start_date) if start_date else None
-    end = datetime.fromisoformat(end_date) if end_date else None
+    start = _parse_ist_to_utc(start_date)
+    end = _parse_ist_to_utc(end_date)
     return get_monitoring_report(db, period, group_by, start, end)
 
 
@@ -162,7 +173,7 @@ def customer_detail(
             "invoice_no": s.invoice_no,
             "total": s.total,
             "payment_method": s.payment_method,
-            "created_at": s.created_at.isoformat() if s.created_at else None,
+            "created_at": (s.created_at.replace(tzinfo=timezone.utc).isoformat() if s.created_at.tzinfo is None else s.created_at.isoformat()) if s.created_at else None,
             "items": items,
         })
 

@@ -49,7 +49,7 @@ def complete_bill(
 @router.get("/invoice/{sale_id}", response_class=HTMLResponse)
 def get_invoice(
     sale_id: int, 
-    format: Optional[str] = Query(None, description="Paper format: A4, A5, 58mm, 80mm"),
+    format: Optional[str] = Query(None, description="Paper format: 58mm, 80mm"),
     db: Session = Depends(get_db), 
     current_user=Depends(get_current_user)
 ):
@@ -61,7 +61,7 @@ def get_invoice(
 @router.get("/public-invoice/{invoice_no}", response_class=HTMLResponse)
 def get_public_invoice(
     invoice_no: str,
-    format: Optional[str] = Query("A4", description="Paper format: A4, A5, 58mm, 80mm"),
+    format: Optional[str] = Query("58mm", description="Paper format: 58mm, 80mm"),
     db: Session = Depends(get_db),
 ):
     """Public read-only BILL INVOICE for customers accessing from WhatsApp."""

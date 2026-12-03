@@ -2,8 +2,6 @@
 Printer Service — Direct USB/Hardware RAW printing for TSPL (labels) and ESC/POS (receipts).
 Bypasses the browser print preview dialog and prints directly to the physical printer.
 """
-import sys
-import os
 from datetime import datetime
 from typing import List, Optional
 
@@ -37,14 +35,23 @@ def get_default_printer_name() -> Optional[str]:
         return printers[0] if printers else None
 
 
-def is_document_printer(printer_name: Optional[str] = None) -> bool:
-    """
-    Check if the target printer is an office/document printer (e.g. Epson EcoTank L6460, Laser, Inkjet)
-    instead of a thermal receipt roll printer.
-    """
-    p = str(printer_name or get_default_printer_name() or "").lower()
-    doc_keywords = ["epson", "l6460", "hp", "canon", "brother", "laser", "inkjet", "deskjet", "ecotank", "pdf", "onenote", "office"]
-    return any(k in p for k in doc_keywords)
+def get_receipt_printer_name() -> Optional[str]:
+    """Auto-detect thermal receipt printer (e.g. DEV 632 Receipt, POS-58/80)."""
+    printers = get_available_printers()
+    for p in printers:
+        pl = p.lower()
+        if "label" not in pl and any(k in pl for k in ("receipt", "pos", "58", "80", "thermal", "xprinter", "dev 632")):
+            return p
+    return get_default_printer_name()
+
+
+def get_label_printer_name() -> Optional[str]:
+    """Auto-detect thermal label printer (e.g. DEV 632-L58P Label)."""
+    printers = get_available_printers()
+    for p in printers:
+        if "label" in p.lower():
+            return p
+    return get_default_printer_name()
 
 
 def send_raw_to_printer(raw_data: bytes, printer_name: Optional[str] = None) -> bool:
@@ -612,117 +619,6 @@ def build_escpos_receipt_native(
     return bytes(data)
 
 
-def print_invoice_document_direct(
-    invoice_no: str,
-    items: list,
-    subtotal: float,
-    discount: float,
-    total: float,
-    tax: float = 0.0,
-    tax_label: Optional[str] = None,
-    store_name: str = "MOIRA LUXE",
-    store_address: str = "Main Road, Thuckalay, Kanyakumari Dist - 629175",
-    store_phone: str = "8438353504",
-    currency_symbol: str = "Rs.",
-    paper_format: str = "A4",
-    printer_name: Optional[str] = None,
-    customer_name: Optional[str] = None,
-    customer_phone: Optional[str] = None,
-    customer_place: Optional[str] = None,
-    created_at: Optional[str] = None,
-    payment_method: Optional[str] = None,
-) -> bool:
-    """
-    Directly sends an A4/A5 Tax Invoice to Epson EcoTank L6460 or any standard Windows printer.
-    Uses native .NET PrintDocument without requiring any browser dialog.
-    """
-    import subprocess
-    import tempfile
-    import json
-    from pathlib import Path
-
-    target_printer = printer_name or get_default_printer_name() or "L6460 Series(Network)"
-    chosen_format = "A5" if "A5" in str(paper_format).upper() else "A4"
-
-    # Find the print script
-    script_path = Path(__file__).resolve().parent.parent.parent.parent / "scripts" / "print_epson_sample.ps1"
-    if getattr(sys, "frozen", False):
-        base_dir = Path(sys.executable).parent
-        candidate = base_dir / "scripts" / "print_epson_sample.ps1"
-        if candidate.exists():
-            script_path = candidate
-        else:
-            mei_dir = getattr(sys, "_MEIPASS", None)
-            if mei_dir and (Path(mei_dir) / "scripts" / "print_epson_sample.ps1").exists():
-                script_path = Path(mei_dir) / "scripts" / "print_epson_sample.ps1"
-
-    from app.services.invoice_service import number_to_indian_words
-
-    clean_subtotal = float(subtotal or 0.0)
-    clean_discount = float(discount or 0.0)
-    clean_tax = float(tax or 0.0)
-    clean_total = float(total or 0.0)
-
-    # If tax is not explicitly provided but total exceeds subtotal - discount, calculate implicit tax
-    if clean_tax == 0.0 and clean_total > (clean_subtotal - clean_discount):
-        diff = round(clean_total - (clean_subtotal - clean_discount), 2)
-        if diff > 0.01:
-            clean_tax = diff
-
-    invoice_data = {
-        "invoice_title": "BILL INVOICE",
-        "store_name": store_name,
-        "store_address": store_address,
-        "store_phone": store_phone,
-        "invoice_no": invoice_no,
-        "customer_name": customer_name or "Walk-in Customer",
-        "customer_phone": customer_phone or "-",
-        "customer_place": customer_place or "Thuckalay",
-        "payment_method": payment_method or "CASH",
-        "created_at": created_at,
-        "subtotal": clean_subtotal,
-        "discount": clean_discount,
-        "tax": clean_tax,
-        "tax_label": tax_label or ("GST / Tax" if clean_tax > 0 else ""),
-        "total": clean_total,
-        "words": number_to_indian_words(clean_total),
-        "items": items,
-    }
-
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-        json.dump(invoice_data, f, ensure_ascii=False)
-        temp_json = f.name
-
-    try:
-        # Run powershell directly and silently to spool the print job
-        flags = 0
-        if sys.platform == "win32":
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-
-        cmd = [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy", "Bypass",
-            "-File", str(script_path),
-            "-PrinterName", target_printer,
-            "-Format", chosen_format,
-            "-JsonPath", temp_json,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=25, creationflags=flags)
-        if result.returncode != 0:
-            print(f"PowerShell print error: {result.stderr}")
-        return result.returncode == 0
-    except Exception as e:
-        print(f"Direct document print error: {e}")
-        return False
-    finally:
-        try:
-            import os
-            os.remove(temp_json)
-        except Exception:
-            pass
-
-
 def print_receipt_direct(
     invoice_no: str,
     items: list,
@@ -744,35 +640,10 @@ def print_receipt_direct(
     customer_place: Optional[str] = None,
 ) -> bool:
     """
-    Direct hardware print:
-    1. If printer is Epson EcoTank L6460 / Inkjet / Laser or A4/A5 is configured:
-       Directly draws and prints professional Tax Invoice via Windows spooler.
-    2. If printer is DEV 632 / Xprinter thermal:
-       Sends native ESC/POS thermal command bytes.
+    Direct ESC/POS hardware print to the user's DEV 632 / Xprinter thermal receipt printer.
+    Sends standard ESC/POS commands that all receipt printers understand.
     """
-    target = printer_name or get_default_printer_name()
-    if is_document_printer(target) or "A4" in str(paper_width).upper() or "A5" in str(paper_width).upper():
-        return print_invoice_document_direct(
-            invoice_no=invoice_no,
-            items=items,
-            subtotal=subtotal,
-            discount=discount,
-            tax=tax,
-            tax_label=tax_label,
-            total=total,
-            store_name=store_name,
-            store_address=store_address,
-            store_phone=store_phone,
-            currency_symbol=currency_symbol,
-            paper_format=paper_width,
-            printer_name=target,
-            customer_name=customer_name,
-            customer_phone=customer_phone,
-            customer_place=customer_place,
-            created_at=created_at,
-            payment_method=payment_method,
-        )
-
+    width_str = "80mm" if "80" in str(paper_width) else "58mm"
     raw_data = build_escpos_receipt_native(
         invoice_no=invoice_no,
         items=items,
@@ -783,10 +654,11 @@ def print_receipt_direct(
         store_address=store_address,
         store_phone=store_phone,
         currency_symbol=currency_symbol,
-        paper_width=paper_width,
+        paper_width=width_str,
         created_at=created_at,
         payment_method=payment_method,
     )
+    target = printer_name or get_receipt_printer_name()
     return send_raw_to_printer(raw_data, target)
 
 

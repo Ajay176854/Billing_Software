@@ -242,27 +242,25 @@ export default function SettingsPage() {
           {/* Printer Card */}
           <div className="rounded-lg border border-border bg-bg-hover/30 p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-text-primary">Printers & Invoice Format</span>
-              <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-400 uppercase">Epson L6460 & Thermal</span>
+              <span className="text-xs font-semibold text-text-primary">2-in-1 Thermal Printer</span>
+              <span className="rounded bg-indigo-500/10 px-2 py-0.5 text-[10px] font-bold text-indigo-400 uppercase">DEV 632-L58P</span>
             </div>
             
             <div className="space-y-2">
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-text-secondary">Bill / Invoice Format & Paper Size</label>
+                <label className="mb-1 block text-[11px] font-medium text-text-secondary">Receipt Roll Width</label>
                 <select
-                  value={(form as any).receipt_width || 'A4'}
+                  value={(form as any).receipt_width === '80mm' ? '80mm' : '58mm'}
                   onChange={(e) => setForm({ ...form, receipt_width: e.target.value } as any)}
-                  className="w-full rounded-md border border-border bg-bg-input px-2.5 py-1.5 text-xs text-text-primary font-medium"
+                  className="w-full rounded-md border border-border bg-bg-input px-2.5 py-1.5 text-xs text-text-primary"
                 >
-                  <option value="A4">A4 Full Page Tax Invoice (Epson L6460 / Inkjet)</option>
-                  <option value="A5">A5 Half Sheet Retail Bill (Epson L6460 / Inkjet)</option>
-                  <option value="58mm">58mm Thermal Roll (Portable / POS)</option>
-                  <option value="80mm">80mm Thermal Roll (Standard POS)</option>
+                  <option value="58mm">58mm Thermal (DEV L58P Native)</option>
+                  <option value="80mm">80mm Thermal (Standard POS)</option>
                 </select>
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-text-secondary">Product Label Paper Size (DEV 632-L58P)</label>
+                <label className="mb-1 block text-[11px] font-medium text-text-secondary">Product Label Paper Size</label>
                 <select
                   value={(form as any).label_size || '50x30mm'}
                   onChange={(e) => setForm({ ...form, label_size: e.target.value } as any)}
@@ -280,34 +278,8 @@ export default function SettingsPage() {
               <button
                 type="button"
                 onClick={async () => {
-                  const fmt = (form as any).receipt_width || 'A4';
                   try {
-                    await api.post(`/printer/test-invoice?format=${fmt}`);
-                    toast.success(`Sent sample ${fmt} invoice to Epson L6460!`);
-                  } catch {
-                    try {
-                      await axios.post(`http://127.0.0.1:8000/api/printer/test-invoice?format=${fmt}`);
-                      toast.success(`Sent sample ${fmt} invoice to Epson L6460!`);
-                    } catch {
-                      window.open(`/api/printer/sample-invoice?format=${fmt}`, '_blank');
-                    }
-                  }
-                }}
-                className="w-full rounded-md border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/20 transition-colors flex items-center justify-center gap-1.5"
-              >
-                🖨️ Print Sample (L6460)
-              </button>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const width = (form as any).receipt_width || '58mm';
-                    if (width === 'A4' || width === 'A5') {
-                      window.open(`/api/printer/sample-invoice?format=${width}`, '_blank');
-                      toast.success(`Opening sample ${width} invoice preview!`);
-                      return;
-                    }
+                    const width = (form as any).receipt_width === '80mm' ? '80mm' : '58mm';
                     try {
                       await api.post(`/printer/test-receipt?paper_width=${width}`);
                     } catch {

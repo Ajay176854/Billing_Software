@@ -136,19 +136,19 @@ def get_next_code(
             # Fallback: take first 3 letters of category name
             actual_prefix = "".join(c for c in cat.name if c.isalpha())[:3].upper()
 
-    # Find highest number for this prefix with fast indexed queries
+    # Find true highest number for this prefix across all matching products
     like_pattern = f"{actual_prefix}-%"
-    latest_product = (
+    matching_rows = (
         db.query(Product.barcode, Product.sku)
         .filter(or_(Product.barcode.like(like_pattern), Product.sku.like(like_pattern)))
-        .order_by(Product.id.desc())
-        .first()
+        .all()
     )
 
     max_num = 0
-    if latest_product:
-        for code in [latest_product.barcode, latest_product.sku]:
-            if code and code.startswith(f"{actual_prefix}-"):
+    prefix_dash = f"{actual_prefix}-"
+    for row in matching_rows:
+        for code in [row.barcode, row.sku]:
+            if code and code.upper().startswith(prefix_dash):
                 try:
                     num = int(code.split("-")[1])
                     if num > max_num:
@@ -195,18 +195,22 @@ def get_product(product_id: int, db: Session = Depends(get_db), current_user=Dep
 @router.post("", response_model=ProductResponse)
 def create_product(data: ProductCreate, db: Session = Depends(get_db), current_user=Depends(require_role("admin", "inventory"))):
     """Create a new product."""
+    payload = data.model_dump()
+    payload["barcode"] = payload["barcode"].strip() if payload.get("barcode") and payload["barcode"].strip() else None
+    payload["sku"] = payload["sku"].strip() if payload.get("sku") and payload["sku"].strip() else None
+
     # Validate unique barcode (BR-01)
-    if data.barcode:
-        exists = db.query(Product).filter(Product.barcode == data.barcode).first()
+    if payload["barcode"]:
+        exists = db.query(Product).filter(Product.barcode == payload["barcode"]).first()
         if exists:
-            raise HTTPException(status_code=400, detail=f"Barcode '{data.barcode}' already exists")
+            raise HTTPException(status_code=400, detail=f"Barcode '{payload['barcode']}' already exists")
 
-    if data.sku:
-        exists = db.query(Product).filter(Product.sku == data.sku).first()
+    if payload["sku"]:
+        exists = db.query(Product).filter(Product.sku == payload["sku"]).first()
         if exists:
-            raise HTTPException(status_code=400, detail=f"SKU '{data.sku}' already exists")
+            raise HTTPException(status_code=400, detail=f"SKU '{payload['sku']}' already exists")
 
-    product = Product(**data.model_dump())
+    product = Product(**payload)
     db.add(product)
     db.commit()
     db.refresh(product)
@@ -235,6 +239,10 @@ def update_product(product_id: int, data: ProductUpdate, db: Session = Depends(g
         raise HTTPException(status_code=404, detail="Product not found")
 
     update_data = data.model_dump(exclude_unset=True)
+    if "barcode" in update_data:
+        update_data["barcode"] = update_data["barcode"].strip() if update_data["barcode"] and update_data["barcode"].strip() else None
+    if "sku" in update_data:
+        update_data["sku"] = update_data["sku"].strip() if update_data["sku"] and update_data["sku"].strip() else None
 
     # Validate barcode uniqueness if changing
     if "barcode" in update_data and update_data["barcode"]:
