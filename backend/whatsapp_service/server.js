@@ -3,17 +3,19 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const QRCode = require('qrcode');
-const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  Browsers
-} = require('@whiskeysockets/baileys');
 const pino = require('pino');
+
+let baileysPromise = null;
+function loadBaileys() {
+  if (!baileysPromise) {
+    baileysPromise = import('@whiskeysockets/baileys');
+  }
+  return baileysPromise;
+}
 
 const app = express();
 const PORT = process.env.WHATSAPP_PORT || 3001;
+const ENGINE_VERSION = '7.2.0-v2';
 
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
@@ -91,8 +93,15 @@ async function initWhatsApp() {
 
   try {
     connectionState = 'connecting';
+    const {
+      default: makeWASocket,
+      useMultiFileAuthState,
+      DisconnectReason,
+      fetchLatestBaileysVersion,
+    } = await loadBaileys();
+
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-    let version = [2, 3000, 1043857760];
+    let version = [2, 3000, 1057620564];
     try {
       const v = await fetchLatestBaileysVersion();
       if (v && v.version) version = v.version;
@@ -196,6 +205,7 @@ app.get('/api/whatsapp/status', (req, res) => {
   }
   const ready = isSocketReady();
   res.json({
+    engineVersion: ENGINE_VERSION,
     connected: ready,
     state: ready ? 'connected' : connectionState,
     user: connectedUser,

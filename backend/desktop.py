@@ -171,6 +171,12 @@ if __name__ == '__main__':
     # Start the webview GUI event loop
     webview.start()
 
+    # Stop background WhatsApp Node process cleanly so upgrades never leave stale listeners
+    try:
+        from app.whatsapp_manager import stop_whatsapp_service
+        stop_whatsapp_service()
+    except Exception:
+        pass
+
     # Force exit to ensure the uvicorn daemon thread and any async threadpools are killed immediately
-    import os
     os._exit(0)

@@ -9,8 +9,11 @@ import socket
 import subprocess
 import threading
 import time
+import json
+import urllib.request
 from pathlib import Path
 
+EXPECTED_ENGINE_VERSION = "7.2.0-v2"
 _service_process = None
 _launch_lock = threading.Lock()
 
@@ -22,6 +25,67 @@ def is_service_listening(host: str = "127.0.0.1", port: int = 3001) -> bool:
             return s.connect_ex((host, port)) == 0
     except Exception:
         return False
+
+
+def _is_expected_engine_running(port: int = 3001) -> bool:
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/whatsapp/status")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data.get("engineVersion") == EXPECTED_ENGINE_VERSION
+    except Exception:
+        return False
+
+
+def _stop_stale_port_listener(port: int = 3001):
+    """Terminate any orphaned older WhatsApp node process holding port 3001."""
+    global _service_process
+    stop_whatsapp_service()
+    if sys.platform != "win32":
+        return
+    try:
+        creation_flags = 0x08000000
+        out = subprocess.check_output(
+            ["netstat", "-ano", "-p", "TCP"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+        pids = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and f":{port}" in parts[1] and parts[3].upper() == "LISTENING":
+                if parts[4].isdigit() and int(parts[4]) > 0:
+                    pids.add(parts[4])
+        for pid in pids:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", pid],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
+            )
+            print(f"🧹 Stopped older WhatsApp service process (PID: {pid})")
+        for _ in range(10):
+            if not is_service_listening(port=port):
+                break
+            time.sleep(0.15)
+    except Exception as e:
+        print(f"⚠️ Could not clean up stale port {port} process: {e}")
+
+
+def stop_whatsapp_service():
+    global _service_process
+    proc = _service_process
+    _service_process = None
+    if proc and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
 
 def find_node_binary(whatsapp_dir: Path = None) -> str:
@@ -80,7 +144,9 @@ def start_whatsapp_service():
     global _service_process
     with _launch_lock:
         if is_service_listening(port=3001):
-            return True
+            if _is_expected_engine_running(port=3001):
+                return True
+            _stop_stale_port_listener(port=3001)
 
         js_dir = find_whatsapp_dir()
         if not js_dir:
@@ -123,5 +189,6 @@ def start_whatsapp_service():
 
 
 def ensure_whatsapp_running():
-    if not is_service_listening(port=3001):
+    # Also check once on first run (_service_process is None) in case an older node.exe is still holding port 3001
+    if _service_process is None or not is_service_listening(port=3001):
         threading.Thread(target=start_whatsapp_service, daemon=True).start()
