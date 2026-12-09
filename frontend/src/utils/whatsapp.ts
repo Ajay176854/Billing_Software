@@ -115,6 +115,18 @@ export function openWhatsAppBill(data: WhatsAppBillData): boolean {
   return true;
 }
 
+export function getApiErrorMessage(err: any, fallback: string): string {
+  const apiError = err?.response?.data?.error;
+  if (typeof apiError === 'string' && apiError.trim()) return apiError;
+  if (apiError && typeof apiError === 'object' && typeof apiError.message === 'string' && apiError.message.trim()) {
+    return apiError.message;
+  }
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (typeof err?.message === 'string' && err.message.trim()) return err.message;
+  return fallback;
+}
+
 /**
  * Autonomous delivery directly via linked Baileys engine.
  * Never redirects or opens browser tabs unexpectedly.
@@ -139,17 +151,17 @@ export async function dispatchWhatsAppBill(data: WhatsAppBillData): Promise<bool
       return true;
     }
   } catch (err: any) {
-    const detail = err.response?.data?.detail || err.response?.data?.error || err.message;
+    const detail = getApiErrorMessage(err, 'WhatsApp engine offline');
     console.warn('Direct WhatsApp delivery failed:', detail);
 
-    if (detail && detail.toLowerCase().includes('not connected')) {
+    if (detail.toLowerCase().includes('not connected')) {
       toast.error(
         '⚠️ WhatsApp is not linked yet! Go to Settings → WhatsApp Integration to scan the QR code.',
         { duration: 5000 }
       );
     } else {
       toast.error(
-        `⚠️ Failed to send WhatsApp bill: ${detail || 'WhatsApp engine offline'}. Check Settings → WhatsApp.`,
+        `⚠️ Failed to send WhatsApp bill: ${detail}. Check Settings → WhatsApp.`,
         { duration: 5000 }
       );
     }

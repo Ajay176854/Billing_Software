@@ -38,8 +38,44 @@ let connectionState = 'disconnected'; // 'disconnected' | 'connecting' | 'connec
 let connectedUser = { id: null, phone: null, name: null };
 let lastError = null;
 let reconnectTimer = null;
+let isInitializing = false;
+
+function isSocketReady() {
+  return connectionState === 'connected' && Boolean(sock) && Boolean(sock.ws?.isOpen);
+}
+
+function scheduleReconnect(delayMs = 1500) {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    initWhatsApp();
+  }, delayMs);
+}
+
+function normalizePhone(phone) {
+  let clean = String(phone || '').replace(/\D/g, '');
+  if (clean.length === 11 && clean.startsWith('0')) {
+    clean = clean.slice(1);
+  }
+  if (clean.length === 10) {
+    clean = '91' + clean;
+  }
+  return clean;
+}
+
+async function waitForConnection(maxWaitMs = 8000) {
+  const start = Date.now();
+  while (Date.now() - start < maxWaitMs) {
+    if (isSocketReady()) return true;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return isSocketReady();
+}
 
 async function initWhatsApp() {
+  if (isInitializing) return;
+  isInitializing = true;
+
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -65,10 +101,12 @@ async function initWhatsApp() {
     sock = makeWASocket({
       version,
       auth: state,
-      logger: pino({ level: 'silent' }),
+      logger: pino({ level: 'warn' }),
       printQRInTerminal: false,
       browser: ['Moira Luxe Billing', 'Chrome', '1.0.0'],
       syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
+      markOnlineOnConnect: false,
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
       keepAliveIntervalMs: 25000,
@@ -93,26 +131,25 @@ async function initWhatsApp() {
 
       if (connection === 'close') {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const disconnectMsg = lastDisconnect?.error?.message || '';
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         connectionState = 'disconnected';
         connectedUser = { id: null, phone: null, name: null };
         qrCodeDataUrl = null; // Clear stale QR immediately
         qrRaw = null;
+        if (disconnectMsg || statusCode) {
+          lastError = `Disconnected (code ${statusCode || 'unknown'}${disconnectMsg ? `: ${disconnectMsg}` : ''})`;
+        }
 
-        console.log(`WhatsApp connection closed (code: ${statusCode || 'unknown'}). isLoggedOut=${isLoggedOut}`);
+        console.log(`WhatsApp connection closed (code: ${statusCode || 'unknown'}). isLoggedOut=${isLoggedOut} ${disconnectMsg}`);
 
         if (isLoggedOut) {
           console.log('WhatsApp logged out. Clearing session files...');
           clearSessionFiles();
-          if (!reconnectTimer) {
-            reconnectTimer = setTimeout(initWhatsApp, 2000);
-          }
+          scheduleReconnect(2000);
         } else {
-          // Restart quickly in 1.5s to generate the next fresh QR code
-          console.log(`Generating fresh QR code in 1.5s...`);
-          if (!reconnectTimer) {
-            reconnectTimer = setTimeout(initWhatsApp, 1500);
-          }
+          console.log(`Reconnecting WhatsApp in 1.5s...`);
+          scheduleReconnect(1500);
         }
       } else if (connection === 'open') {
         connectionState = 'connected';
@@ -132,9 +169,9 @@ async function initWhatsApp() {
     console.error('Error in initWhatsApp:', err);
     connectionState = 'disconnected';
     lastError = err.message;
-    if (!reconnectTimer) {
-      reconnectTimer = setTimeout(initWhatsApp, 5000);
-    }
+    scheduleReconnect(5000);
+  } finally {
+    isInitializing = false;
   }
 }
 
@@ -151,9 +188,16 @@ function clearSessionFiles() {
 
 // 1. Status endpoint
 app.get('/api/whatsapp/status', (req, res) => {
+  // Detect silently dropped WebSocket before Baileys emits 'close'
+  if (connectionState === 'connected' && (!sock || !sock.ws?.isOpen)) {
+    connectionState = 'connecting';
+    lastError = 'WhatsApp socket dropped, reconnecting...';
+    scheduleReconnect(500);
+  }
+  const ready = isSocketReady();
   res.json({
-    connected: connectionState === 'connected',
-    state: connectionState,
+    connected: ready,
+    state: ready ? 'connected' : connectionState,
     user: connectedUser,
     qr: qrCodeDataUrl,
     lastError: lastError,
@@ -215,35 +259,74 @@ app.post('/api/whatsapp/refresh-qr', async (req, res) => {
 app.post('/api/whatsapp/send', async (req, res) => {
   const { phone, message } = req.body;
 
-  if (connectionState !== 'connected' || !sock) {
-    return res.status(400).json({
-      success: false,
-      error: 'WhatsApp is not connected. Please scan the QR code in Settings.'
-    });
-  }
-
   if (!phone || !message) {
     return res.status(400).json({ success: false, error: 'Phone and message are required' });
   }
 
-  let cleanPhone = String(phone).replace(/\D/g, '');
-  if (cleanPhone.length === 10) {
-    cleanPhone = '91' + cleanPhone;
-  }
-
+  const cleanPhone = normalizePhone(phone);
   if (cleanPhone.length < 10) {
-    return res.status(400).json({ success: false, error: 'Invalid phone number' });
+    return res.status(400).json({ success: false, error: 'Invalid phone number (enter 10-digit mobile number)' });
   }
 
-  const jid = `${cleanPhone}@s.whatsapp.net`;
+  // If currently connecting/reconnecting or socket silently dropped, wait briefly or trigger reconnect
+  if (!isSocketReady()) {
+    if (connectionState === 'connected' || (connectionState === 'disconnected' && !qrRaw)) {
+      scheduleReconnect(100);
+    }
+    const recovered = await waitForConnection(8000);
+    if (!recovered) {
+      return res.status(400).json({
+        success: false,
+        error: 'WhatsApp is not connected or is reconnecting. Wait a few seconds or reload QR in Settings.'
+      });
+    }
+  }
+
+  let targetJid = `${cleanPhone}@s.whatsapp.net`;
 
   try {
-    const result = await sock.sendMessage(jid, { text: message });
-    console.log(`📤 Bill delivered to ${cleanPhone}`);
-    res.json({ success: true, messageId: result.key?.id });
+    // Verify number on WhatsApp and resolve canonical JID (handles PN/LID mapping)
+    try {
+      const checkResults = await sock.onWhatsApp(cleanPhone);
+      if (Array.isArray(checkResults)) {
+        if (checkResults.length === 0 || checkResults[0]?.exists === false) {
+          return res.status(400).json({
+            success: false,
+            error: `Number +${cleanPhone} is not registered on WhatsApp`
+          });
+        }
+        if (checkResults[0]?.jid) {
+          targetJid = checkResults[0].jid;
+        }
+      }
+    } catch (lookupErr) {
+      console.warn(`onWhatsApp lookup warning for ${cleanPhone}:`, lookupErr?.message || lookupErr);
+    }
+
+    let result;
+    try {
+      result = await sock.sendMessage(targetJid, { text: message });
+    } catch (firstErr) {
+      const errMsg = String(firstErr?.message || firstErr || '');
+      const isTransient = /closed|timed out|timeout|stream|socket|connection/i.test(errMsg);
+      console.warn(`First send attempt failed for ${cleanPhone} (${errMsg}); checking retry...`);
+      if (!isTransient) throw firstErr;
+
+      if (!sock?.ws?.isOpen) {
+        scheduleReconnect(200);
+      }
+      const reconnected = await waitForConnection(7000);
+      if (!reconnected) throw firstErr;
+      result = await sock.sendMessage(targetJid, { text: message });
+    }
+
+    console.log(`📤 Bill delivered to ${cleanPhone} (${targetJid})`);
+    res.json({ success: true, messageId: result?.key?.id || null });
   } catch (err) {
+    const errText = err?.message || 'Unknown WhatsApp delivery error';
     console.error(`Failed to send message to ${cleanPhone}:`, err);
-    res.status(500).json({ success: false, error: err.message });
+    lastError = errText;
+    res.status(500).json({ success: false, error: `WhatsApp send failed: ${errText}` });
   }
 });
 

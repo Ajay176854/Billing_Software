@@ -91,11 +91,17 @@ def start_whatsapp_service():
         if not node_bin:
             err_msg = "Node.js runtime not found on this computer. Please install Node.js from https://nodejs.org"
             print(f"⚠️ {err_msg}")
-            return False, err_msg
+            return False
         creation_flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
 
-        # Log file for troubleshooting
-        log_file_path = js_dir / "service.log"
+        # Persist log in %APPDATA%\MoiraLuxe so diagnostics survive _MEI temp cleanup
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            log_dir = Path(appdata) / "MoiraLuxe"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_file_path = log_dir / "whatsapp_service.log"
+        else:
+            log_file_path = js_dir / "service.log"
         try:
             log_out = open(log_file_path, "a", encoding="utf-8")
         except Exception:

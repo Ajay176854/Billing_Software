@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import api from '../api/client';
 import toast from 'react-hot-toast';
 import { Smartphone, CheckCircle2, QrCode, RefreshCw, Send, Unlink, AlertCircle } from 'lucide-react';
+import { getApiErrorMessage } from '../utils/whatsapp';
 
 export default function WhatsAppSettings() {
   const [status, setStatus] = useState<any>(null);
@@ -52,7 +53,7 @@ export default function WhatsAppSettings() {
       toast.success('WhatsApp unlinked. Scan new QR code to reconnect.');
       fetchStatus();
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to unlink account');
+      toast.error(getApiErrorMessage(err, 'Failed to unlink account'));
     } finally {
       setDisconnecting(false);
     }
@@ -60,8 +61,8 @@ export default function WhatsAppSettings() {
 
   const handleSendTest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!testPhone.trim()) {
-      toast.error('Please enter a 10-digit phone number');
+    if (testPhone.trim().length < 10) {
+      toast.error('Please enter a valid 10-digit phone number');
       return;
     }
     setSendingTest(true);
@@ -70,7 +71,7 @@ export default function WhatsAppSettings() {
       toast.success(`Test bill sent to +91 ${testPhone}! Check WhatsApp.`);
       setTestPhone('');
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to send test message');
+      toast.error(getApiErrorMessage(err, 'Failed to send test message'));
     } finally {
       setSendingTest(false);
     }
@@ -190,8 +191,12 @@ export default function WhatsAppSettings() {
                 <div className="flex flex-col items-center justify-center p-4 text-center text-text-muted space-y-3 min-h-[220px]">
                   <QrCode className="h-10 w-10 text-accent/50 animate-pulse" />
                   <div>
-                    <p className="text-sm font-semibold text-text-primary">Starting WhatsApp engine...</p>
-                    <p className="text-xs text-text-muted mt-0.5">QR code will appear here once ready</p>
+                    <p className="text-sm font-semibold text-text-primary">
+                      {status?.state === 'connecting' ? 'Reconnecting to WhatsApp...' : 'Starting WhatsApp engine...'}
+                    </p>
+                    <p className="text-xs text-text-muted mt-0.5">
+                      {status?.lastError || 'QR code will appear here once ready'}
+                    </p>
                   </div>
 
                   <div className="rounded-lg border border-border/80 bg-bg-card p-3 text-left text-xs space-y-1.5 max-w-xs shadow-sm">

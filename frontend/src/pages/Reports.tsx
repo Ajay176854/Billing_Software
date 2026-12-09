@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api from '../api/client';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { BarChart3, X, Phone, MapPin, Mail, ShoppingBag, ChevronRight, FileSpreadsheet, Search, ChevronDown, Calendar } from 'lucide-react';
+import { BarChart3, X, Phone, MapPin, Mail, ShoppingBag, ChevronRight, Search, Receipt, Eye } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import Pagination from '../components/Pagination';
+import ExportPeriodMenu, { type ExportPeriodMode } from '../components/ExportPeriodMenu';
 import { formatDateTime } from '../utils/date';
 
 export default function Reports() {
-  const [tab, setTab] = useState<'sales' | 'products' | 'inventory' | 'customers' | 'monitoring'>('sales');
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<'sales' | 'bills' | 'products' | 'inventory' | 'customers' | 'monitoring'>('sales');
   const [salesData, setSalesData] = useState<any[]>([]);
+  const [billsData, setBillsData] = useState<any[]>([]);
   const [productData, setProductData] = useState<any[]>([]);
   const [itemizedData, setItemizedData] = useState<any[]>([]);
   const [customerTrafficData, setCustomerTrafficData] = useState<any[]>([]);
@@ -22,7 +26,7 @@ export default function Reports() {
   const [loading, setLoading] = useState(true);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [showWorkbookMenu, setShowWorkbookMenu] = useState(false);
+  const [openExportMenu, setOpenExportMenu] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
   const getLocalDateStr = (d: Date = new Date()) => {
@@ -59,7 +63,14 @@ export default function Reports() {
   const isMonthActive = startDate === monthStartStr && endDate === todayStr;
   const isAllActive = !startDate && !endDate;
 
+  const [customExportStart, setCustomExportStart] = useState(() => getLocalDateStr());
+  const [customExportEnd, setCustomExportEnd] = useState(() => getLocalDateStr());
+
   const [currentPageSales, setCurrentPageSales] = useState(1);
+  const [currentPageBills, setCurrentPageBills] = useState(1);
+  const [billSearch, setBillSearch] = useState('');
+  const [billPaymentFilter, setBillPaymentFilter] = useState('');
+  const [billStatusFilter, setBillStatusFilter] = useState('');
   const [currentPageProducts, setCurrentPageProducts] = useState(1);
   const [currentPageInventory, setCurrentPageInventory] = useState(1);
   const [currentPageCustomer, setCurrentPageCustomer] = useState(1);
@@ -129,8 +140,9 @@ export default function Reports() {
         if (startDate) params.start_date = `${startDate}T00:00:00`;
         if (endDate) params.end_date = `${endDate}T23:59:59`;
 
-        const [salesRes, productRes, itemizedRes, customerRes, monitoringRes, inventoryRes] = await Promise.all([
+        const [salesRes, billsRes, productRes, itemizedRes, customerRes, monitoringRes, inventoryRes] = await Promise.all([
           api.get('/reports/sales-by-date', { params }),
+          api.get('/sales', { params: { ...params, limit: 2000 } }),
           api.get('/reports/product-sales', { params }),
           api.get('/reports/itemized-sales', { params }),
           api.get('/reports/customer-traffic', { params }),
@@ -138,6 +150,7 @@ export default function Reports() {
           api.get('/reports/product-inventory', { params })
         ]);
         setSalesData(salesRes.data);
+        setBillsData(billsRes.data);
         setProductData(productRes.data);
         setItemizedData(itemizedRes.data);
         setCustomerTrafficData(customerRes.data);
@@ -151,399 +164,292 @@ export default function Reports() {
     fetchData();
   }, [startDate, endDate, monitoringPeriod, monitoringGroup]);
 
-  const exportToExcel = async (mode: 'current' | 'today' | 'month' = 'current') => {
-    setShowWorkbookMenu(false);
-    setExporting(true);
-    try {
-      let expItemized = itemizedData;
-      let expSales = salesData;
-      let expProducts = productData;
-      let expCustomers = customerTrafficData;
-      let expMonitoring = monitoringData;
-      let expInventory = inventoryData;
-      let filenamePrefix = 'Business_Report';
-
-      if (mode === 'today' || mode === 'month') {
-        const now = new Date();
-        const tStr = getLocalDateStr(now);
-        const sStr = mode === 'today' ? tStr : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-        const params = {
-          start_date: `${sStr}T00:00:00`,
-          end_date: `${tStr}T23:59:59`,
-        };
-        const [salesRes, productRes, itemizedRes, customerRes, monitoringRes, inventoryRes] = await Promise.all([
-          api.get('/reports/sales-by-date', { params }),
-          api.get('/reports/product-sales', { params }),
-          api.get('/reports/itemized-sales', { params }),
-          api.get('/reports/customer-traffic', { params }),
-          api.get('/reports/monitoring', { params: { ...params, period: monitoringPeriod, group_by: monitoringGroup } }),
-          api.get('/reports/product-inventory', { params }),
-        ]);
-        expSales = salesRes.data;
-        expProducts = productRes.data;
-        expItemized = itemizedRes.data;
-        expCustomers = customerRes.data;
-        expMonitoring = monitoringRes.data;
-        expInventory = inventoryRes.data;
-        filenamePrefix = mode === 'today' ? `Today_Sales_Report_${tStr}` : `Monthly_Sales_Report_${tStr.slice(0, 7)}`;
-      } else {
-        filenamePrefix = startDate && endDate ? `Business_Report_${startDate}_to_${endDate}` : `Business_Report_${getLocalDateStr()}`;
+  const saveWorkbookFile = async (workbook: ExcelJS.Workbook, filename: string, successLabel: string) => {
+    const buffer = await workbook.xlsx.writeBuffer();
+    // @ts-ignore
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.save_excel) {
+      const bytes = new Uint8Array(buffer);
+      let binary = '';
+      for (let i = 0; i < bytes.byteLength; i += 8192) {
+        binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 8192)));
       }
-
-      const workbook = new ExcelJS.Workbook();
-
-      // --- Sheet 1: Detailed Itemized Sales ---
-      const wsItemized = workbook.addWorksheet('Detailed Sales');
-      wsItemized.columns = [
-        { header: 'Date & Time', key: 'date', width: 20 },
-        { header: 'Invoice No', key: 'invoice_no', width: 22 },
-        { header: 'Product Name', key: 'product_name', width: 35 },
-        { header: 'Barcode', key: 'barcode', width: 18 },
-        { header: 'Qty', key: 'quantity', width: 10, style: { numFmt: '#,##0' } },
-        { header: 'Price', key: 'price', width: 15, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Tax', key: 'tax', width: 15, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Total', key: 'total', width: 15, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Profit', key: 'profit', width: 15, style: { numFmt: '₹#,##0.00' } },
-      ];
-
-      const rowsItemized = expItemized.map((d: any) => [
-        d.date, d.invoice_no, d.product_name || '-', d.barcode || '-', d.quantity, d.price, d.tax, d.total, d.profit
-      ]);
-
-      if (rowsItemized.length > 0) {
-        wsItemized.addTable({
-          name: 'ItemizedTable',
-          ref: 'A1',
-          headerRow: true,
-          totalsRow: true,
-          style: { theme: 'TableStyleMedium4', showRowStripes: true },
-          columns: [
-            { name: 'Date & Time', filterButton: true },
-            { name: 'Invoice No', filterButton: true },
-            { name: 'Product Name', filterButton: true },
-            { name: 'Barcode', filterButton: true },
-            { name: 'Qty', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Price', filterButton: true },
-            { name: 'Tax', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Total', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Profit', filterButton: true, totalsRowFunction: 'sum' },
-          ],
-          rows: rowsItemized,
-        });
-        wsItemized.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      }
-
-      // --- Sheet 2: Daily Sales ---
-      const wsSales = workbook.addWorksheet('Daily Sales Summary');
-      wsSales.columns = [
-        { header: 'Date', key: 'date', width: 15 },
-        { header: 'Bills Count', key: 'bills', width: 15, style: { numFmt: '#,##0' } },
-        { header: 'Total Sales', key: 'sales', width: 20, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Discount', key: 'discount', width: 20, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Tax', key: 'tax', width: 20, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
-      ];
-
-      const rowsSales = expSales.map((d: any) => [d.date, d.total_bills, d.total_sales, d.total_discount, d.total_tax, d.total_profit]);
-
-      if (rowsSales.length > 0) {
-        wsSales.addTable({
-          name: 'SalesTable',
-          ref: 'A1',
-          headerRow: true,
-          totalsRow: true,
-          style: { theme: 'TableStyleMedium2', showRowStripes: true },
-          columns: [
-            { name: 'Date', filterButton: true },
-            { name: 'Bills Count', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Total Sales', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Discount', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Tax', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Profit', filterButton: true, totalsRowFunction: 'sum' },
-          ],
-          rows: rowsSales,
-        });
-        wsSales.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      }
-
-      // --- Sheet 2: Product Sales ---
-      const wsProd = workbook.addWorksheet('Product Sales');
-      wsProd.columns = [
-        { header: 'Rank', key: 'rank', width: 10, style: { numFmt: '#,##0' } },
-        { header: 'Product Name', key: 'product', width: 40 },
-        { header: 'Barcode', key: 'barcode', width: 20 },
-        { header: 'Units Sold', key: 'units', width: 15, style: { numFmt: '#,##0' } },
-        { header: 'Total Revenue', key: 'revenue', width: 20, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Total Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
-      ];
-
-      const rowsProd = expProducts.map((p: any, i: number) => [i + 1, p.product_name || '-', p.barcode || '-', p.total_qty_sold, p.total_revenue, p.total_profit]);
-
-      if (rowsProd.length > 0) {
-        wsProd.addTable({
-          name: 'ProductsTable',
-          ref: 'A1',
-          headerRow: true,
-          totalsRow: true,
-          style: { theme: 'TableStyleMedium3', showRowStripes: true },
-          columns: [
-            { name: 'Rank', filterButton: true },
-            { name: 'Product Name', filterButton: true },
-            { name: 'Barcode', filterButton: true },
-            { name: 'Units Sold', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Total Revenue', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Total Profit', filterButton: true, totalsRowFunction: 'sum' },
-          ],
-          rows: rowsProd,
-        });
-        wsProd.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      }
-
-      // --- Sheet 4: Customer Traffic ---
-      const wsCustomer = workbook.addWorksheet('Customer Traffic');
-      wsCustomer.columns = [
-        { header: 'Rank', key: 'rank', width: 10, style: { numFmt: '#,##0' } },
-        { header: 'Customer Name', key: 'name', width: 30 },
-        { header: 'Phone', key: 'phone', width: 20 },
-        { header: 'Total Visits', key: 'visits', width: 15, style: { numFmt: '#,##0' } },
-        { header: 'Total Spent', key: 'spent', width: 20, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Last Visit', key: 'last_visit', width: 25 },
-      ];
-
-      const rowsCustomer = expCustomers.map((c: any, i: number) => [
-        i + 1, c.customer_name || 'Unknown', c.customer_phone, c.total_visits, c.total_spent,
-        c.last_visit ? formatDateTime(c.last_visit) : '-'
-      ]);
-      if (rowsCustomer.length > 0) {
-        wsCustomer.addTable({
-          name: 'CustomersTable',
-          ref: 'A1',
-          headerRow: true,
-          totalsRow: true,
-          style: { theme: 'TableStyleMedium5', showRowStripes: true },
-          columns: [
-            { name: 'Rank', filterButton: true },
-            { name: 'Customer Name', filterButton: true },
-            { name: 'Phone', filterButton: true },
-            { name: 'Total Visits', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Total Spent', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Last Visit', filterButton: true },
-          ],
-          rows: rowsCustomer,
-        });
-        wsCustomer.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      }
-
-      // --- Sheet 5: Monitoring Data ---
-      if (expMonitoring && expMonitoring.length > 0) {
-        const wsMonitoring = workbook.addWorksheet('Monitoring Data');
-        if (monitoringGroup === 'overall') {
-          wsMonitoring.columns = [
-            { header: 'Date', key: 'date', width: 15 },
-            { header: 'Bills Count', key: 'bills', width: 15, style: { numFmt: '#,##0' } },
-            { header: 'Total Sales', key: 'sales', width: 20, style: { numFmt: '₹#,##0.00' } },
-            { header: 'Total Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
-          ];
-
-          const rowsMonitoring = expMonitoring.map((d: any) => [d.date, d.total_bills, d.total_sales, d.total_profit]);
-
-          wsMonitoring.addTable({
-            name: 'MonitoringOverallTable',
-            ref: 'A1',
-            headerRow: true,
-            totalsRow: true,
-            style: { theme: 'TableStyleMedium6', showRowStripes: true },
-            columns: [
-              { name: 'Date', filterButton: true },
-              { name: 'Bills Count', filterButton: true, totalsRowFunction: 'sum' },
-              { name: 'Total Sales', filterButton: true, totalsRowFunction: 'sum' },
-              { name: 'Total Profit', filterButton: true, totalsRowFunction: 'sum' },
-            ],
-            rows: rowsMonitoring,
-          });
-        } else {
-          wsMonitoring.columns = [
-            { header: 'Date', key: 'date', width: 15 },
-            { header: 'Product Name', key: 'product', width: 40 },
-            { header: 'Units Sold', key: 'qty', width: 15, style: { numFmt: '#,##0' } },
-            { header: 'Revenue', key: 'revenue', width: 20, style: { numFmt: '₹#,##0.00' } },
-            { header: 'Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
-          ];
-
-          const rowsMonitoring = expMonitoring.map((d: any) => [d.date, d.product_name, d.qty_sold, d.revenue, d.profit]);
-
-          wsMonitoring.addTable({
-            name: 'MonitoringProductTable',
-            ref: 'A1',
-            headerRow: true,
-            totalsRow: true,
-            style: { theme: 'TableStyleMedium6', showRowStripes: true },
-            columns: [
-              { name: 'Date', filterButton: true },
-              { name: 'Product Name', filterButton: true },
-              { name: 'Units Sold', filterButton: true, totalsRowFunction: 'sum' },
-              { name: 'Revenue', filterButton: true, totalsRowFunction: 'sum' },
-              { name: 'Profit', filterButton: true, totalsRowFunction: 'sum' },
-            ],
-            rows: rowsMonitoring,
-          });
-        }
-        wsMonitoring.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      }
-
-      // --- Sheet 6: Overall Product Inventory & Performance ---
-      const wsInventory = workbook.addWorksheet('Overall Product Inventory');
-      wsInventory.columns = [
-        { header: 'Product Name', key: 'product_name', width: 32 },
-        { header: 'Barcode', key: 'barcode', width: 18 },
-        { header: 'SKU', key: 'sku', width: 16 },
-        { header: 'Category', key: 'category_name', width: 22 },
-        { header: 'Stock Qty', key: 'stock_qty', width: 12, style: { numFmt: '#,##0' } },
-        { header: 'Unit', key: 'unit', width: 10 },
-        { header: 'Buy Price', key: 'purchase_price', width: 15, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Sell Price', key: 'selling_price', width: 15, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Margin %', key: 'margin_pct', width: 12, style: { numFmt: '0.0"%"' } },
-        { header: 'Cost Value', key: 'stock_cost_value', width: 18, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Retail Value', key: 'stock_retail_value', width: 18, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Units Sold', key: 'units_sold', width: 14, style: { numFmt: '#,##0' } },
-        { header: 'Revenue', key: 'revenue', width: 16, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Profit', key: 'profit', width: 16, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Status', key: 'status', width: 12 },
-      ];
-
-      const rowsInventory = expInventory.map((d: any) => [
-        d.product_name,
-        d.barcode || '-',
-        d.sku || '-',
-        d.category_name,
-        d.stock_qty,
-        d.unit,
-        d.purchase_price,
-        d.selling_price,
-        d.margin_pct,
-        d.stock_cost_value,
-        d.stock_retail_value,
-        d.units_sold,
-        d.revenue,
-        d.profit,
-        (d.status || 'ACTIVE').toUpperCase(),
-      ]);
-
-      if (rowsInventory.length > 0) {
-        wsInventory.addTable({
-          name: 'OverallInventoryTable',
-          ref: 'A1',
-          headerRow: true,
-          totalsRow: true,
-          style: { theme: 'TableStyleMedium7', showRowStripes: true },
-          columns: [
-            { name: 'Product Name', filterButton: true },
-            { name: 'Barcode', filterButton: true },
-            { name: 'SKU', filterButton: true },
-            { name: 'Category', filterButton: true },
-            { name: 'Stock Qty', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Unit', filterButton: true },
-            { name: 'Buy Price', filterButton: true },
-            { name: 'Sell Price', filterButton: true },
-            { name: 'Margin %', filterButton: true, totalsRowFunction: 'average' },
-            { name: 'Cost Value', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Retail Value', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Units Sold', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Revenue', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Profit', filterButton: true, totalsRowFunction: 'sum' },
-            { name: 'Status', filterButton: true },
-          ],
-          rows: rowsInventory,
-        });
-        wsInventory.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      }
-
-      const buffer = await workbook.xlsx.writeBuffer();
-      const filename = `${filenamePrefix}.xlsx`;
-
+      const base64 = btoa(binary);
       // @ts-ignore
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.save_excel) {
-        const bytes = new Uint8Array(buffer);
-        let binary = '';
-        // Process in chunks to avoid max call stack size exceeded on large files
-        for (let i = 0; i < bytes.byteLength; i += 8192) {
-          binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 8192)));
-        }
-        const base64 = btoa(binary);
-
-        // @ts-ignore
-        const saved = await window.pywebview.api.save_excel(base64, filename);
-        if (saved) {
-          toast.success('Excel workbook saved successfully!');
-        }
-      } else {
-        const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        saveAs(blob, filename);
-        toast.success('Excel workbook downloaded!');
+      const saved = await window.pywebview.api.save_excel(base64, filename);
+      if (saved) {
+        toast.success(`${successLabel} saved successfully!`);
       }
-    } catch (err: any) {
-      console.error(err);
-      toast.error('Export failed: ' + (err.message || 'Unknown error'));
-    } finally {
-      setExporting(false);
+    } else {
+      const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      saveAs(blob, filename);
+      toast.success(`${successLabel} downloaded!`);
     }
   };
 
-  const exportToCSV = async () => {
-    try {
-      if (!inventoryData || inventoryData.length === 0) {
-        toast.error('No inventory data to export');
-        return;
-      }
+  const addSalesHistoryWorksheet = (workbook: ExcelJS.Workbook, bills: any[]) => {
+    const wsBills = workbook.addWorksheet('Sales History');
+    wsBills.columns = [
+      { header: 'Invoice', key: 'invoice_no', width: 22 },
+      { header: 'Date & Time', key: 'date_time', width: 24 },
+      { header: 'Cashier', key: 'cashier', width: 16 },
+      { header: 'Customer', key: 'customer', width: 22 },
+      { header: 'Items', key: 'items_count', width: 10, style: { numFmt: '#,##0' } },
+      { header: 'Payment', key: 'payment_method', width: 14 },
+      { header: 'Status', key: 'status', width: 14 },
+      { header: 'Total', key: 'total', width: 16, style: { numFmt: '₹#,##0.00' } },
+    ];
 
-      const workbook = new ExcelJS.Workbook();
-      workbook.creator = 'MOIRA LUXE';
-      workbook.created = new Date();
+    const rowsBills = bills.map((b: any) => [
+      b.invoice_no,
+      b.created_at ? formatDateTime(b.created_at) : '-',
+      b.user_name || 'Admin',
+      b.customer_name || 'Walk-in',
+      Number(b.items_count || 0),
+      (b.payment_method || '-').toUpperCase(),
+      (b.status || '-').toUpperCase(),
+      Number(b.total || 0),
+    ]);
 
-      const ws = workbook.addWorksheet('Product Inventory', {
-        views: [{ showGridLines: true }]
+    if (rowsBills.length > 0) {
+      wsBills.addTable({
+        name: 'SalesHistoryTable',
+        ref: 'A1',
+        headerRow: true,
+        totalsRow: true,
+        style: { theme: 'TableStyleMedium2', showRowStripes: true },
+        columns: [
+          { name: 'Invoice', filterButton: true },
+          { name: 'Date & Time', filterButton: true },
+          { name: 'Cashier', filterButton: true },
+          { name: 'Customer', filterButton: true },
+          { name: 'Items', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Payment', filterButton: true },
+          { name: 'Status', filterButton: true },
+          { name: 'Total', filterButton: true, totalsRowFunction: 'sum' },
+        ],
+        rows: rowsBills,
       });
+      wsBills.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    }
+  };
 
-      // Columns with generous auto-widths and currency formatting matching professional table styling
-      ws.columns = [
-        { header: 'Product Name', key: 'product_name', width: 34 },
-        { header: 'Barcode', key: 'barcode', width: 18 },
-        { header: 'SKU', key: 'sku', width: 16 },
-        { header: 'Category', key: 'category_name', width: 22 },
-        { header: 'Stock Qty', key: 'stock_qty', width: 14, style: { numFmt: '#,##0' } },
-        { header: 'Unit', key: 'unit', width: 10 },
-        { header: 'Buy Price', key: 'purchase_price', width: 16, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Sell Price', key: 'selling_price', width: 16, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Margin %', key: 'margin_pct', width: 14, style: { numFmt: '0.00"%"' } },
-        { header: 'Stock Cost Value', key: 'stock_cost_value', width: 18, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Stock Retail Value', key: 'stock_retail_value', width: 18, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Units Sold', key: 'units_sold', width: 14, style: { numFmt: '#,##0' } },
-        { header: 'Sales Revenue', key: 'revenue', width: 18, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Sales Profit', key: 'profit', width: 18, style: { numFmt: '₹#,##0.00' } },
-        { header: 'Status', key: 'status', width: 12 },
+  const addItemizedSalesWorksheet = (workbook: ExcelJS.Workbook, items: any[]) => {
+    const wsItemized = workbook.addWorksheet('Detailed Sales');
+    wsItemized.columns = [
+      { header: 'Date & Time', key: 'date', width: 20 },
+      { header: 'Invoice No', key: 'invoice_no', width: 22 },
+      { header: 'Product Name', key: 'product_name', width: 35 },
+      { header: 'Barcode', key: 'barcode', width: 18 },
+      { header: 'Qty', key: 'quantity', width: 10, style: { numFmt: '#,##0' } },
+      { header: 'Price', key: 'price', width: 15, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Tax', key: 'tax', width: 15, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Total', key: 'total', width: 15, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Profit', key: 'profit', width: 15, style: { numFmt: '₹#,##0.00' } },
+    ];
+    const rowsItemized = items.map((d: any) => [
+      d.date, d.invoice_no, d.product_name || '-', d.barcode || '-', d.quantity, d.price, d.tax, d.total, d.profit
+    ]);
+    if (rowsItemized.length > 0) {
+      wsItemized.addTable({
+        name: 'ItemizedTable',
+        ref: 'A1',
+        headerRow: true,
+        totalsRow: true,
+        style: { theme: 'TableStyleMedium4', showRowStripes: true },
+        columns: [
+          { name: 'Date & Time', filterButton: true },
+          { name: 'Invoice No', filterButton: true },
+          { name: 'Product Name', filterButton: true },
+          { name: 'Barcode', filterButton: true },
+          { name: 'Qty', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Price', filterButton: true },
+          { name: 'Tax', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Total', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Profit', filterButton: true, totalsRowFunction: 'sum' },
+        ],
+        rows: rowsItemized,
+      });
+      wsItemized.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    }
+  };
+
+  const addDailySalesWorksheet = (workbook: ExcelJS.Workbook, sales: any[]) => {
+    const wsSales = workbook.addWorksheet('Daily Sales Summary');
+    wsSales.columns = [
+      { header: 'Date', key: 'date', width: 15 },
+      { header: 'Bills Count', key: 'bills', width: 15, style: { numFmt: '#,##0' } },
+      { header: 'Total Sales', key: 'sales', width: 20, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Discount', key: 'discount', width: 20, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Tax', key: 'tax', width: 20, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
+    ];
+    const rowsSales = sales.map((d: any) => [d.date, d.total_bills, d.total_sales, d.total_discount, d.total_tax, d.total_profit]);
+    if (rowsSales.length > 0) {
+      wsSales.addTable({
+        name: 'SalesTable',
+        ref: 'A1',
+        headerRow: true,
+        totalsRow: true,
+        style: { theme: 'TableStyleMedium2', showRowStripes: true },
+        columns: [
+          { name: 'Date', filterButton: true },
+          { name: 'Bills Count', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Total Sales', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Discount', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Tax', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Profit', filterButton: true, totalsRowFunction: 'sum' },
+        ],
+        rows: rowsSales,
+      });
+      wsSales.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    }
+  };
+
+  const addProductSalesWorksheet = (workbook: ExcelJS.Workbook, products: any[]) => {
+    const wsProd = workbook.addWorksheet('Product Sales');
+    wsProd.columns = [
+      { header: 'Rank', key: 'rank', width: 10, style: { numFmt: '#,##0' } },
+      { header: 'Product Name', key: 'product', width: 40 },
+      { header: 'Barcode', key: 'barcode', width: 20 },
+      { header: 'Units Sold', key: 'units', width: 15, style: { numFmt: '#,##0' } },
+      { header: 'Total Revenue', key: 'revenue', width: 20, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Total Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
+    ];
+    const rowsProd = products.map((p: any, i: number) => [i + 1, p.product_name || '-', p.barcode || '-', p.total_qty_sold, p.total_revenue, p.total_profit]);
+    if (rowsProd.length > 0) {
+      wsProd.addTable({
+        name: 'ProductsTable',
+        ref: 'A1',
+        headerRow: true,
+        totalsRow: true,
+        style: { theme: 'TableStyleMedium3', showRowStripes: true },
+        columns: [
+          { name: 'Rank', filterButton: true },
+          { name: 'Product Name', filterButton: true },
+          { name: 'Barcode', filterButton: true },
+          { name: 'Units Sold', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Total Revenue', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Total Profit', filterButton: true, totalsRowFunction: 'sum' },
+        ],
+        rows: rowsProd,
+      });
+      wsProd.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    }
+  };
+
+  const addCustomerTrafficWorksheet = (workbook: ExcelJS.Workbook, customers: any[]) => {
+    const wsCustomer = workbook.addWorksheet('Customer Traffic');
+    wsCustomer.columns = [
+      { header: 'Rank', key: 'rank', width: 10, style: { numFmt: '#,##0' } },
+      { header: 'Customer Name', key: 'name', width: 30 },
+      { header: 'Phone', key: 'phone', width: 20 },
+      { header: 'Total Visits', key: 'visits', width: 15, style: { numFmt: '#,##0' } },
+      { header: 'Total Spent', key: 'spent', width: 20, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Last Visit', key: 'last_visit', width: 25 },
+    ];
+    const rowsCustomer = customers.map((c: any, i: number) => [
+      i + 1, c.customer_name || 'Unknown', c.customer_phone, c.total_visits, c.total_spent,
+      c.last_visit ? formatDateTime(c.last_visit) : '-'
+    ]);
+    if (rowsCustomer.length > 0) {
+      wsCustomer.addTable({
+        name: 'CustomersTable',
+        ref: 'A1',
+        headerRow: true,
+        totalsRow: true,
+        style: { theme: 'TableStyleMedium5', showRowStripes: true },
+        columns: [
+          { name: 'Rank', filterButton: true },
+          { name: 'Customer Name', filterButton: true },
+          { name: 'Phone', filterButton: true },
+          { name: 'Total Visits', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Total Spent', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Last Visit', filterButton: true },
+        ],
+        rows: rowsCustomer,
+      });
+      wsCustomer.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    }
+  };
+
+  const addMonitoringWorksheet = (workbook: ExcelJS.Workbook, monitoring: any[]) => {
+    if (!monitoring || monitoring.length === 0) return;
+    const wsMonitoring = workbook.addWorksheet('Monitoring Data');
+    if (monitoringGroup === 'overall') {
+      wsMonitoring.columns = [
+        { header: 'Date', key: 'date', width: 15 },
+        { header: 'Bills Count', key: 'bills', width: 15, style: { numFmt: '#,##0' } },
+        { header: 'Total Sales', key: 'sales', width: 20, style: { numFmt: '₹#,##0.00' } },
+        { header: 'Total Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
       ];
+      wsMonitoring.addTable({
+        name: 'MonitoringOverallTable',
+        ref: 'A1',
+        headerRow: true,
+        totalsRow: true,
+        style: { theme: 'TableStyleMedium6', showRowStripes: true },
+        columns: [
+          { name: 'Date', filterButton: true },
+          { name: 'Bills Count', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Total Sales', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Total Profit', filterButton: true, totalsRowFunction: 'sum' },
+        ],
+        rows: monitoring.map((d: any) => [d.date, d.total_bills, d.total_sales, d.total_profit]),
+      });
+    } else {
+      wsMonitoring.columns = [
+        { header: 'Date', key: 'date', width: 15 },
+        { header: 'Product Name', key: 'product', width: 40 },
+        { header: 'Units Sold', key: 'qty', width: 15, style: { numFmt: '#,##0' } },
+        { header: 'Revenue', key: 'revenue', width: 20, style: { numFmt: '₹#,##0.00' } },
+        { header: 'Profit', key: 'profit', width: 20, style: { numFmt: '₹#,##0.00' } },
+      ];
+      wsMonitoring.addTable({
+        name: 'MonitoringProductTable',
+        ref: 'A1',
+        headerRow: true,
+        totalsRow: true,
+        style: { theme: 'TableStyleMedium6', showRowStripes: true },
+        columns: [
+          { name: 'Date', filterButton: true },
+          { name: 'Product Name', filterButton: true },
+          { name: 'Units Sold', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Revenue', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Profit', filterButton: true, totalsRowFunction: 'sum' },
+        ],
+        rows: monitoring.map((d: any) => [d.date, d.product_name, d.qty_sold, d.revenue, d.profit]),
+      });
+    }
+    wsMonitoring.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  };
 
-      const rows = inventoryData.map(d => [
-        d.product_name,
-        d.barcode || '-',
-        d.sku || '-',
-        d.category_name,
-        d.stock_qty,
-        d.unit,
-        d.purchase_price,
-        d.selling_price,
-        d.margin_pct,
-        d.stock_cost_value,
-        d.stock_retail_value,
-        d.units_sold,
-        d.revenue,
-        d.profit,
-        (d.status || 'ACTIVE').toUpperCase(),
-      ]);
-
-      // Green table theme TableStyleMedium7 with zebra striping, filter arrows and totals row
-      ws.addTable({
-        name: 'ProductInventoryTable',
+  const addProductInventoryWorksheet = (workbook: ExcelJS.Workbook, inventory: any[]) => {
+    const wsInventory = workbook.addWorksheet('Overall Product Inventory', { views: [{ showGridLines: true }] });
+    wsInventory.columns = [
+      { header: 'Product Name', key: 'product_name', width: 32 },
+      { header: 'Barcode', key: 'barcode', width: 18 },
+      { header: 'SKU', key: 'sku', width: 16 },
+      { header: 'Category', key: 'category_name', width: 22 },
+      { header: 'Stock Qty', key: 'stock_qty', width: 12, style: { numFmt: '#,##0' } },
+      { header: 'Unit', key: 'unit', width: 10 },
+      { header: 'Buy Price', key: 'purchase_price', width: 15, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Sell Price', key: 'selling_price', width: 15, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Margin %', key: 'margin_pct', width: 12, style: { numFmt: '0.00"%"' } },
+      { header: 'Cost Value', key: 'stock_cost_value', width: 18, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Retail Value', key: 'stock_retail_value', width: 18, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Units Sold', key: 'units_sold', width: 14, style: { numFmt: '#,##0' } },
+      { header: 'Revenue', key: 'revenue', width: 16, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Profit', key: 'profit', width: 16, style: { numFmt: '₹#,##0.00' } },
+      { header: 'Status', key: 'status', width: 12 },
+    ];
+    const rowsInventory = inventory.map((d: any) => [
+      d.product_name, d.barcode || '-', d.sku || '-', d.category_name, d.stock_qty, d.unit,
+      d.purchase_price, d.selling_price, d.margin_pct, d.stock_cost_value, d.stock_retail_value,
+      d.units_sold, d.revenue, d.profit, (d.status || 'ACTIVE').toUpperCase(),
+    ]);
+    if (rowsInventory.length > 0) {
+      wsInventory.addTable({
+        name: 'OverallInventoryTable',
         ref: 'A1',
         headerRow: true,
         totalsRow: true,
@@ -558,45 +464,167 @@ export default function Reports() {
           { name: 'Buy Price', filterButton: true },
           { name: 'Sell Price', filterButton: true },
           { name: 'Margin %', filterButton: true, totalsRowFunction: 'average' },
-          { name: 'Stock Cost Value', filterButton: true, totalsRowFunction: 'sum' },
-          { name: 'Stock Retail Value', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Cost Value', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Retail Value', filterButton: true, totalsRowFunction: 'sum' },
           { name: 'Units Sold', filterButton: true, totalsRowFunction: 'sum' },
-          { name: 'Sales Revenue', filterButton: true, totalsRowFunction: 'sum' },
-          { name: 'Sales Profit', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Revenue', filterButton: true, totalsRowFunction: 'sum' },
+          { name: 'Profit', filterButton: true, totalsRowFunction: 'sum' },
           { name: 'Status', filterButton: true },
         ],
-        rows: rows,
+        rows: rowsInventory,
       });
-
-      // Style Header: bold white text
-      const headerRow = ws.getRow(1);
+      const headerRow = wsInventory.getRow(1);
       headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
       headerRow.height = 24;
+    }
+  };
 
-      const buffer = await workbook.xlsx.writeBuffer();
-      const filename = `Product_Inventory_Report_${new Date().toISOString().split('T')[0]}.xlsx`;
+  type ExportSection = 'workbook' | 'sales' | 'bills' | 'products' | 'inventory' | 'customers' | 'monitoring';
 
-      // @ts-ignore
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.save_excel) {
-        const bytes = new Uint8Array(buffer);
-        let binary = '';
-        for (let i = 0; i < bytes.byteLength; i += 8192) {
-          binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 8192)));
+  const exportSection = async (section: ExportSection, mode: ExportPeriodMode, currentRows?: any[]) => {
+    setOpenExportMenu(null);
+    setExporting(true);
+    try {
+      const now = new Date();
+      const tStr = getLocalDateStr(now);
+      let params: any = {};
+      let periodSuffix = tStr;
+
+      if (mode === 'today') {
+        params = { start_date: `${tStr}T00:00:00`, end_date: `${tStr}T23:59:59` };
+        periodSuffix = `Today_${tStr}`;
+      } else if (mode === 'month') {
+        const mStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+        params = { start_date: `${mStart}T00:00:00`, end_date: `${tStr}T23:59:59` };
+        periodSuffix = `Month_${tStr.slice(0, 7)}`;
+      } else if (mode === 'custom') {
+        const sStr = customExportStart || tStr;
+        const eStr = customExportEnd || sStr;
+        if (sStr > eStr) {
+          toast.error('From date cannot be after To date');
+          setExporting(false);
+          return;
         }
-        const base64 = btoa(binary);
-        // @ts-ignore
-        const saved = await window.pywebview.api.save_excel(base64, filename);
-        if (saved) {
-          toast.success('Product Report saved successfully!');
-        }
+        params = { start_date: `${sStr}T00:00:00`, end_date: `${eStr}T23:59:59` };
+        periodSuffix = `${sStr}_to_${eStr}`;
+      } else if (mode === 'all') {
+        params = section === 'sales' ? { start_date: '2020-01-01T00:00:00', end_date: `${tStr}T23:59:59` } : {};
+        periodSuffix = `All_Time_${tStr}`;
       } else {
-        const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        saveAs(blob, filename);
-        toast.success('Product Report downloaded!');
+        periodSuffix = startDate && endDate ? `${startDate}_to_${endDate}` : `Filtered_${tStr}`;
       }
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'MOIRA LUXE';
+      workbook.created = new Date();
+
+      if (section === 'workbook') {
+        const [salesRes, billsRes, productRes, itemizedRes, customerRes, monitoringRes, inventoryRes] =
+          mode === 'current'
+            ? [
+                { data: salesData },
+                { data: billsData },
+                { data: productData },
+                { data: itemizedData },
+                { data: customerTrafficData },
+                { data: monitoringData },
+                { data: inventoryData },
+              ]
+            : await Promise.all([
+                api.get('/reports/sales-by-date', { params }),
+                api.get('/sales', { params: { ...params, limit: 5000 } }),
+                api.get('/reports/product-sales', { params }),
+                api.get('/reports/itemized-sales', { params }),
+                api.get('/reports/customer-traffic', { params }),
+                api.get('/reports/monitoring', { params: { ...params, period: monitoringPeriod, group_by: monitoringGroup } }),
+                api.get('/reports/product-inventory', { params }),
+              ]);
+        addSalesHistoryWorksheet(workbook, billsRes.data);
+        addItemizedSalesWorksheet(workbook, itemizedRes.data);
+        addDailySalesWorksheet(workbook, salesRes.data);
+        addProductSalesWorksheet(workbook, productRes.data);
+        addCustomerTrafficWorksheet(workbook, customerRes.data);
+        addMonitoringWorksheet(workbook, monitoringRes.data);
+        addProductInventoryWorksheet(workbook, inventoryRes.data);
+        await saveWorkbookFile(workbook, `Business_Report_${periodSuffix}.xlsx`, 'Full Workbook');
+        return;
+      }
+
+      const getRows = async (endpoint: string, fallback: any[], extraParams: any = {}) => {
+        if (mode === 'current') return currentRows || fallback;
+        const res = await api.get(endpoint, { params: { ...params, ...extraParams } });
+        return res.data || [];
+      };
+
+      const sectionMap: Record<Exclude<ExportSection, 'workbook'>, { file: string; label: string; run: () => Promise<number> }> = {
+        sales: {
+          file: `Sales_Report_${periodSuffix}.xlsx`,
+          label: 'Sales Report',
+          run: async () => {
+            const rows = await getRows('/reports/sales-by-date', salesData);
+            addDailySalesWorksheet(workbook, rows);
+            return rows.length;
+          },
+        },
+        bills: {
+          file: `Sales_History_${periodSuffix}.xlsx`,
+          label: 'Sales History Report',
+          run: async () => {
+            const rows = await getRows('/sales', billsData, { limit: 5000 });
+            addSalesHistoryWorksheet(workbook, rows);
+            return rows.length;
+          },
+        },
+        products: {
+          file: `Product_Sales_${periodSuffix}.xlsx`,
+          label: 'Product Sales Report',
+          run: async () => {
+            const rows = await getRows('/reports/product-sales', productData);
+            addProductSalesWorksheet(workbook, rows);
+            return rows.length;
+          },
+        },
+        inventory: {
+          file: `Product_Inventory_${periodSuffix}.xlsx`,
+          label: 'Product Inventory Report',
+          run: async () => {
+            const rows = await getRows('/reports/product-inventory', inventoryData);
+            addProductInventoryWorksheet(workbook, rows);
+            return rows.length;
+          },
+        },
+        customers: {
+          file: `Customer_Traffic_${periodSuffix}.xlsx`,
+          label: 'Customer Traffic Report',
+          run: async () => {
+            const rows = await getRows('/reports/customer-traffic', customerTrafficData);
+            addCustomerTrafficWorksheet(workbook, rows);
+            return rows.length;
+          },
+        },
+        monitoring: {
+          file: `Monitoring_${monitoringGroup}_${periodSuffix}.xlsx`,
+          label: 'Monitoring Report',
+          run: async () => {
+            const rows = await getRows('/reports/monitoring', monitoringData, { period: monitoringPeriod, group_by: monitoringGroup });
+            addMonitoringWorksheet(workbook, rows);
+            return rows.length;
+          },
+        },
+      };
+
+      const cfg = sectionMap[section];
+      const count = await cfg.run();
+      if (count === 0) {
+        toast.error(`No ${cfg.label.toLowerCase()} records found for this period`);
+        return;
+      }
+      await saveWorkbookFile(workbook, cfg.file, cfg.label);
     } catch (err: any) {
       console.error(err);
       toast.error('Export failed: ' + (err.message || 'Unknown error'));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -608,8 +636,9 @@ export default function Reports() {
       </div>
 
       <div className="flex justify-between items-center flex-wrap gap-3">
-        <div className="flex gap-1 rounded-xl border border-border bg-bg-card p-1">
+        <div className="flex gap-1 rounded-xl border border-border bg-bg-card p-1 flex-wrap">
           <button onClick={() => setTab('sales')} className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${tab === 'sales' ? 'bg-accent text-white shadow' : 'text-text-muted hover:text-text-primary'}`}>Sales Report</button>
+          <button onClick={() => setTab('bills')} className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${tab === 'bills' ? 'bg-accent text-white shadow' : 'text-text-muted hover:text-text-primary'}`}>Sales History</button>
           <button onClick={() => setTab('products')} className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${tab === 'products' ? 'bg-accent text-white shadow' : 'text-text-muted hover:text-text-primary'}`}>Product Sales</button>
           <button onClick={() => setTab('inventory')} className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${tab === 'inventory' ? 'bg-accent text-white shadow' : 'text-text-muted hover:text-text-primary'}`}>Overall Products</button>
           <button onClick={() => setTab('customers')} className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${tab === 'customers' ? 'bg-accent text-white shadow' : 'text-text-muted hover:text-text-primary'}`}>Customer Traffic</button>
@@ -644,74 +673,63 @@ export default function Reports() {
             <span className="text-text-muted text-sm">to</span>
             <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="rounded-lg border border-border bg-bg-input px-3 py-2 text-sm text-text-primary" />
           </div>
-          <button
-            onClick={exportToCSV}
-            disabled={loading || exporting}
-            title="Export full product inventory report with professional green table styling (.xlsx)"
-            className="flex items-center gap-2 rounded-lg border border-border bg-bg-card px-3.5 py-2 text-sm font-medium text-text-primary transition-all hover:border-emerald-500 hover:text-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <FileSpreadsheet className="h-4 w-4 text-emerald-500" /> Export Products
-          </button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowWorkbookMenu((prev) => !prev)}
-              disabled={loading || exporting}
-              title="Export Today's Sale, This Month's Sale, or Full Workbook (.xlsx)"
-              className="flex items-center gap-2 rounded-lg border border-border bg-accent text-white px-4 py-2 text-sm font-medium transition-all hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              {exporting ? 'Exporting...' : 'Full Workbook'}
-              <ChevronDown className="h-3.5 w-3.5 opacity-80" />
-            </button>
-            {showWorkbookMenu && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowWorkbookMenu(false)} />
-                <div className="absolute right-0 mt-2 w-56 rounded-xl border border-border bg-bg-card p-1.5 shadow-xl z-50">
-                  <button
-                    type="button"
-                    onClick={() => exportToExcel('today')}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-text-primary hover:bg-bg-hover transition-colors"
-                  >
-                    <Calendar className="h-4 w-4 text-emerald-500 shrink-0" />
-                    <div>
-                      <div>Today&apos;s Sale Workbook</div>
-                      <div className="text-[10px] font-normal text-text-muted">Only today&apos;s bills, items &amp; profit</div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => exportToExcel('month')}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-text-primary hover:bg-bg-hover transition-colors"
-                  >
-                    <Calendar className="h-4 w-4 text-indigo-400 shrink-0" />
-                    <div>
-                      <div>This Month&apos;s Sale Workbook</div>
-                      <div className="text-[10px] font-normal text-text-muted">1st of month to today</div>
-                    </div>
-                  </button>
-                  <div className="my-1 border-t border-border/60" />
-                  <button
-                    type="button"
-                    onClick={() => exportToExcel('current')}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-text-primary hover:bg-bg-hover transition-colors"
-                  >
-                    <FileSpreadsheet className="h-4 w-4 text-accent shrink-0" />
-                    <div>
-                      <div>{startDate || endDate ? 'Selected Range Workbook' : 'Full Workbook (All Time)'}</div>
-                      <div className="text-[10px] font-normal text-text-muted">Matches current date filter</div>
-                    </div>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
+          <ExportPeriodMenu
+            label="Export Products"
+            isOpen={openExportMenu === 'top-inventory'}
+            onToggle={() => setOpenExportMenu(openExportMenu === 'top-inventory' ? null : 'top-inventory')}
+            onClose={() => setOpenExportMenu(null)}
+            exporting={exporting}
+            disabled={loading}
+            variant="secondary"
+            customStart={customExportStart}
+            customEnd={customExportEnd}
+            onCustomStartChange={setCustomExportStart}
+            onCustomEndChange={setCustomExportEnd}
+            onExport={(m) => exportSection('inventory', m, inventoryData)}
+            currentCount={inventoryData.length}
+            todaySubtitle="Products & today's activity"
+            allTimeSubtitle="All products in inventory"
+          />
+          <ExportPeriodMenu
+            label="Full Workbook"
+            isOpen={openExportMenu === 'top-workbook'}
+            onToggle={() => setOpenExportMenu(openExportMenu === 'top-workbook' ? null : 'top-workbook')}
+            onClose={() => setOpenExportMenu(null)}
+            exporting={exporting}
+            disabled={loading}
+            variant="primary"
+            customStart={customExportStart}
+            customEnd={customExportEnd}
+            onCustomStartChange={setCustomExportStart}
+            onCustomEndChange={setCustomExportEnd}
+            onExport={(m) => exportSection('workbook', m)}
+            todaySubtitle="Only today's bills, items & profit"
+            allTimeSubtitle="All bills, items & profit"
+          />
         </div>
       </div>
 
       {(() => {
         const totalPagesSales = Math.ceil(salesData.length / itemsPerPage);
         const paginatedSales = salesData.slice((currentPageSales - 1) * itemsPerPage, currentPageSales * itemsPerPage);
+
+        const filteredBills = billsData.filter((b: any) => {
+          if (billPaymentFilter && b.payment_method?.toLowerCase() !== billPaymentFilter) return false;
+          if (billStatusFilter && b.status?.toLowerCase() !== billStatusFilter) return false;
+          if (billSearch.trim()) {
+            const q = billSearch.trim().toLowerCase();
+            if (
+              !b.invoice_no?.toLowerCase().includes(q) &&
+              !b.customer_name?.toLowerCase().includes(q) &&
+              !b.user_name?.toLowerCase().includes(q)
+            ) {
+              return false;
+            }
+          }
+          return true;
+        });
+        const totalPagesBills = Math.ceil(filteredBills.length / itemsPerPage);
+        const paginatedBills = filteredBills.slice((currentPageBills - 1) * itemsPerPage, currentPageBills * itemsPerPage);
 
         const totalPagesProducts = Math.ceil(productData.length / itemsPerPage);
         const paginatedProducts = productData.slice((currentPageProducts - 1) * itemsPerPage, currentPageProducts * itemsPerPage);
@@ -740,7 +758,25 @@ export default function Reports() {
         ) : tab === 'sales' ? (
           <div className="space-y-4">
             <div className="rounded-xl border border-border bg-bg-card p-5">
-              <h3 className="mb-4 text-sm font-semibold text-text-primary">Daily Sales (Last 30 Days)</h3>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold text-text-primary">Daily Sales (Last 30 Days)</h3>
+                <ExportPeriodMenu
+                  label="Export Sales Report"
+                  isOpen={openExportMenu === 'sales'}
+                  onToggle={() => setOpenExportMenu(openExportMenu === 'sales' ? null : 'sales')}
+                  onClose={() => setOpenExportMenu(null)}
+                  exporting={exporting}
+                  variant="secondary"
+                  customStart={customExportStart}
+                  customEnd={customExportEnd}
+                  onCustomStartChange={setCustomExportStart}
+                  onCustomEndChange={setCustomExportEnd}
+                  onExport={(m) => exportSection('sales', m, salesData)}
+                  currentCount={salesData.length}
+                  todaySubtitle="Today's daily sales summary"
+                  allTimeSubtitle="All daily sales records"
+                />
+              </div>
               <div className="h-80">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={salesData}>
@@ -793,8 +829,137 @@ export default function Reports() {
               />
             </div>
           </div>
+        ) : tab === 'bills' ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 flex-1">
+                <div className="relative flex-1 min-w-[220px] max-w-md">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-text-muted" />
+                  <input
+                    value={billSearch}
+                    onChange={(e) => { setBillSearch(e.target.value); setCurrentPageBills(1); }}
+                    placeholder="Search invoice no, customer, cashier..."
+                    className="w-full rounded-lg border border-border bg-bg-input py-2 pl-9 pr-4 text-sm text-text-primary placeholder-text-muted"
+                  />
+                </div>
+                <select
+                  value={billPaymentFilter}
+                  onChange={(e) => { setBillPaymentFilter(e.target.value); setCurrentPageBills(1); }}
+                  className="rounded-lg border border-border bg-bg-input px-3 py-2 text-sm text-text-primary"
+                >
+                  <option value="">All Payments</option>
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="card">Card</option>
+                </select>
+                <select
+                  value={billStatusFilter}
+                  onChange={(e) => { setBillStatusFilter(e.target.value); setCurrentPageBills(1); }}
+                  className="rounded-lg border border-border bg-bg-input px-3 py-2 text-sm text-text-primary"
+                >
+                  <option value="">All Status</option>
+                  <option value="completed">Completed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-medium text-text-muted">{filteredBills.length} transactions</span>
+                <ExportPeriodMenu
+                  label="Export Sales History"
+                  isOpen={openExportMenu === 'bills'}
+                  onToggle={() => setOpenExportMenu(openExportMenu === 'bills' ? null : 'bills')}
+                  onClose={() => setOpenExportMenu(null)}
+                  exporting={exporting}
+                  variant="secondary"
+                  customStart={customExportStart}
+                  customEnd={customExportEnd}
+                  onCustomStartChange={setCustomExportStart}
+                  onCustomEndChange={setCustomExportEnd}
+                  onExport={(m) => exportSection('bills', m, filteredBills)}
+                  currentCount={filteredBills.length}
+                  todaySubtitle="Only today's invoices"
+                  allTimeSubtitle="All invoices ever recorded"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-border bg-bg-card">
+              <table className="w-full text-sm">
+                <thead className="border-b border-border bg-bg-secondary/50">
+                  <tr className="text-text-muted">
+                    <th className="px-4 py-3 text-left font-medium">Invoice</th>
+                    <th className="px-4 py-3 text-left font-medium">Date &amp; Time</th>
+                    <th className="px-4 py-3 text-left font-medium">Cashier</th>
+                    <th className="px-4 py-3 text-left font-medium">Customer</th>
+                    <th className="px-4 py-3 text-center font-medium">Items</th>
+                    <th className="px-4 py-3 text-center font-medium">Payment</th>
+                    <th className="px-4 py-3 text-center font-medium">Status</th>
+                    <th className="px-4 py-3 text-right font-medium">Total</th>
+                    <th className="px-4 py-3 text-center font-medium w-10"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedBills.map((s: any) => (
+                    <tr
+                      key={s.id}
+                      onClick={() => navigate(`/sales/${s.id}`)}
+                      className="border-b border-border/30 transition-colors hover:bg-bg-hover/50 cursor-pointer"
+                    >
+                      <td className="px-4 py-3 font-mono text-sm font-medium text-accent">{s.invoice_no}</td>
+                      <td className="px-4 py-3 text-text-muted text-xs">{formatDateTime(s.created_at)}</td>
+                      <td className="px-4 py-3 text-text-primary">{s.user_name || 'Admin'}</td>
+                      <td className="px-4 py-3 text-text-muted text-xs">{s.customer_name || 'Walk-in'}</td>
+                      <td className="px-4 py-3 text-center text-text-muted">{s.items_count}</td>
+                      <td className="px-4 py-3 text-center">
+                        <span className="inline-block rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent capitalize">{s.payment_method}</span>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium capitalize ${s.status === 'completed' ? 'bg-success/15 text-success' : s.status === 'cancelled' ? 'bg-danger/15 text-danger' : 'bg-warning/15 text-warning'}`}>
+                          {s.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-semibold text-text-primary">
+                        {new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(s.total)}
+                      </td>
+                      <td className="px-4 py-3 text-center"><Eye className="h-4 w-4 text-text-muted" /></td>
+                    </tr>
+                  ))}
+                  {paginatedBills.length === 0 && (
+                    <tr><td colSpan={9} className="px-4 py-12 text-center text-text-muted"><Receipt className="mx-auto mb-2 h-8 w-8 opacity-30" />No sales history found</td></tr>
+                  )}
+                </tbody>
+              </table>
+              <Pagination
+                currentPage={currentPageBills}
+                totalPages={totalPagesBills}
+                onPageChange={setCurrentPageBills}
+                totalItems={filteredBills.length}
+                itemsPerPage={itemsPerPage}
+              />
+            </div>
+          </div>
         ) : tab === 'products' ? (
-          <div className="overflow-hidden rounded-xl border border-border bg-bg-card">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-medium text-text-muted">{productData.length} products sold</span>
+              <ExportPeriodMenu
+                label="Export Product Sales"
+                isOpen={openExportMenu === 'products'}
+                onToggle={() => setOpenExportMenu(openExportMenu === 'products' ? null : 'products')}
+                onClose={() => setOpenExportMenu(null)}
+                exporting={exporting}
+                variant="secondary"
+                customStart={customExportStart}
+                customEnd={customExportEnd}
+                onCustomStartChange={setCustomExportStart}
+                onCustomEndChange={setCustomExportEnd}
+                onExport={(m) => exportSection('products', m, productData)}
+                currentCount={productData.length}
+                todaySubtitle="Products sold today"
+                allTimeSubtitle="All-time product sales"
+              />
+            </div>
+            <div className="overflow-hidden rounded-xl border border-border bg-bg-card">
             <table className="w-full text-sm">
               <thead className="border-b border-border bg-bg-secondary/50">
                 <tr className="text-text-muted">
@@ -827,6 +992,7 @@ export default function Reports() {
               totalItems={productData.length}
               itemsPerPage={itemsPerPage}
             />
+          </div>
           </div>
         ) : tab === 'inventory' ? (
           <div className="space-y-4">
@@ -869,9 +1035,27 @@ export default function Reports() {
                   className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-border bg-bg-input text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent"
                 />
               </div>
-              <p className="text-xs text-text-muted">
-                Showing {filteredInventory.length} of {inventoryData.length} products
-              </p>
+              <div className="flex items-center gap-3">
+                <p className="text-xs text-text-muted">
+                  Showing {filteredInventory.length} of {inventoryData.length} products
+                </p>
+                <ExportPeriodMenu
+                  label="Export Products"
+                  isOpen={openExportMenu === 'inventory'}
+                  onToggle={() => setOpenExportMenu(openExportMenu === 'inventory' ? null : 'inventory')}
+                  onClose={() => setOpenExportMenu(null)}
+                  exporting={exporting}
+                  variant="secondary"
+                  customStart={customExportStart}
+                  customEnd={customExportEnd}
+                  onCustomStartChange={setCustomExportStart}
+                  onCustomEndChange={setCustomExportEnd}
+                  onExport={(m) => exportSection('inventory', m, filteredInventory)}
+                  currentCount={filteredInventory.length}
+                  todaySubtitle="Products & today's activity"
+                  allTimeSubtitle="All products in inventory"
+                />
+              </div>
             </div>
 
             {/* Inventory & Sales Table */}
@@ -946,15 +1130,33 @@ export default function Reports() {
           </div>
         ) : tab === 'monitoring' ? (
           <div className="space-y-4">
-            <div className="flex gap-4">
-              <select value={monitoringPeriod} onChange={(e) => setMonitoringPeriod(e.target.value as any)} className="rounded-lg border border-border bg-bg-input px-3 py-2 text-sm text-text-primary">
-                <option value="daily">Daily</option>
-                <option value="monthly">Monthly</option>
-              </select>
-              <select value={monitoringGroup} onChange={(e) => setMonitoringGroup(e.target.value as any)} className="rounded-lg border border-border bg-bg-input px-3 py-2 text-sm text-text-primary">
-                <option value="overall">Overall Business</option>
-                <option value="product">By Product</option>
-              </select>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex gap-4">
+                <select value={monitoringPeriod} onChange={(e) => setMonitoringPeriod(e.target.value as any)} className="rounded-lg border border-border bg-bg-input px-3 py-2 text-sm text-text-primary">
+                  <option value="daily">Daily</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+                <select value={monitoringGroup} onChange={(e) => setMonitoringGroup(e.target.value as any)} className="rounded-lg border border-border bg-bg-input px-3 py-2 text-sm text-text-primary">
+                  <option value="overall">Overall Business</option>
+                  <option value="product">By Product</option>
+                </select>
+              </div>
+              <ExportPeriodMenu
+                label="Export Monitoring"
+                isOpen={openExportMenu === 'monitoring'}
+                onToggle={() => setOpenExportMenu(openExportMenu === 'monitoring' ? null : 'monitoring')}
+                onClose={() => setOpenExportMenu(null)}
+                exporting={exporting}
+                variant="secondary"
+                customStart={customExportStart}
+                customEnd={customExportEnd}
+                onCustomStartChange={setCustomExportStart}
+                onCustomEndChange={setCustomExportEnd}
+                onExport={(m) => exportSection('monitoring', m, monitoringData)}
+                currentCount={monitoringData.length}
+                todaySubtitle="Today's monitoring breakdown"
+                allTimeSubtitle="All monitoring records"
+              />
             </div>
 
             <div className="rounded-xl border border-border bg-bg-card p-5">
@@ -1022,7 +1224,27 @@ export default function Reports() {
             </div>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-border bg-bg-card">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-medium text-text-muted">{customerTrafficData.length} customers</span>
+              <ExportPeriodMenu
+                label="Export Customer Traffic"
+                isOpen={openExportMenu === 'customers'}
+                onToggle={() => setOpenExportMenu(openExportMenu === 'customers' ? null : 'customers')}
+                onClose={() => setOpenExportMenu(null)}
+                exporting={exporting}
+                variant="secondary"
+                customStart={customExportStart}
+                customEnd={customExportEnd}
+                onCustomStartChange={setCustomExportStart}
+                onCustomEndChange={setCustomExportEnd}
+                onExport={(m) => exportSection('customers', m, customerTrafficData)}
+                currentCount={customerTrafficData.length}
+                todaySubtitle="Customers who visited today"
+                allTimeSubtitle="All customer traffic records"
+              />
+            </div>
+            <div className="overflow-hidden rounded-xl border border-border bg-bg-card">
             <table className="w-full text-sm">
               <thead className="border-b border-border bg-bg-secondary/50">
                 <tr className="text-text-muted">
@@ -1063,6 +1285,7 @@ export default function Reports() {
               totalItems={customerTrafficData.length}
               itemsPerPage={itemsPerPage}
             />
+          </div>
           </div>
         );
       })()}

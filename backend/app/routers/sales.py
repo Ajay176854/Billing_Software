@@ -4,7 +4,7 @@ Sales router — sales history, details, and cancellation.
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 
 from app.database import get_db
 from app.auth import get_current_user, require_role
@@ -15,6 +15,17 @@ from app.services.billing_service import cancel_sale
 
 router = APIRouter(prefix="/sales", tags=["Sales"])
 
+IST_OFFSET = timedelta(hours=5, minutes=30)
+
+
+def _parse_ist_to_utc(date_str: Optional[str]) -> Optional[datetime]:
+    if not date_str:
+        return None
+    dt = datetime.fromisoformat(date_str)
+    if dt.tzinfo is None:
+        return dt - IST_OFFSET
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
 
 @router.get("", response_model=List[SaleListResponse])
 def list_sales(
@@ -23,7 +34,7 @@ def list_sales(
     payment_method: Optional[str] = None,
     invoice_no: Optional[str] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
-    limit: int = Query(default=100, le=500),
+    limit: int = Query(default=200, le=5000),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -31,9 +42,9 @@ def list_sales(
     query = db.query(Sale)
 
     if start_date:
-        query = query.filter(Sale.created_at >= datetime.fromisoformat(start_date))
+        query = query.filter(Sale.created_at >= _parse_ist_to_utc(start_date))
     if end_date:
-        query = query.filter(Sale.created_at <= datetime.fromisoformat(end_date))
+        query = query.filter(Sale.created_at <= _parse_ist_to_utc(end_date))
     if payment_method:
         query = query.filter(Sale.payment_method == payment_method)
     if invoice_no:

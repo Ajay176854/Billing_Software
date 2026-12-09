@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 import urllib.request
+import urllib.error
 import json
 
 from app.auth import get_current_user
@@ -34,9 +35,25 @@ def _call_service(endpoint: str, method: str = "GET", data: Optional[dict] = Non
         req = urllib.request.Request(url, data=req_data, headers=headers, method=method)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw_body = ""
+        try:
+            raw_body = e.read().decode("utf-8")
+            parsed = json.loads(raw_body)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+        return {
+            "success": False,
+            "connected": False,
+            "state": "error",
+            "error": raw_body or f"WhatsApp service error (HTTP {e.code})"
+        }
     except Exception as e:
         ensure_whatsapp_running()
         return {
+            "success": False,
             "connected": False,
             "state": "offline",
             "user": None,
@@ -69,7 +86,7 @@ def disconnect_whatsapp(current_user=Depends(get_current_user)):
 @router.post("/send")
 def send_whatsapp(req: SendWhatsAppRequest, current_user=Depends(get_current_user)):
     """Send text bill or notification."""
-    res = _call_service("send", method="POST", data={"phone": req.phone, "message": req.message}, timeout=10.0)
+    res = _call_service("send", method="POST", data={"phone": req.phone, "message": req.message}, timeout=30.0)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Failed to dispatch WhatsApp message"))
     return res
@@ -88,7 +105,7 @@ def send_test_whatsapp(req: SendTestRequest, current_user=Depends(get_current_us
         f"📅 Verified on: {now_str}\n"
         "✨ *Thank you!* ✨"
     )
-    res = _call_service("send", method="POST", data={"phone": req.phone, "message": test_msg}, timeout=10.0)
+    res = _call_service("send", method="POST", data={"phone": req.phone, "message": test_msg}, timeout=30.0)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Failed to send test message"))
     return res
